@@ -1,0 +1,55 @@
+No error
+Script evaluated without error but finished with a false/empty top stack element
+Script failed an OP_VERIFY operation
+Script failed an OP_EQUALVERIFY operation
+Script failed an OP_CHECKMULTISIGVERIFY operation
+Script failed an OP_CHECKSIGVERIFY operation
+Script failed an OP_NUMEQUALVERIFY operation
+Script is too big
+Push value size limit exceeded
+Operation limit exceeded
+Stack size limit exceeded
+Signature count negative or greater than pubkey count
+Pubkey count negative or limit exceeded
+Opcode missing or not understood
+Attempted to use a disabled opcode
+Operation not valid with the current stack size
+Operation not valid with the current altstack size
+OP_RETURN was encountered
+Invalid OP_IF construction
+Negative locktime
+Locktime requirement not satisfied
+Signature hash type missing or not understood
+Non-canonical DER signature
+Data push larger than necessary
+Only push operators allowed in signatures
+Non-canonical signature: S value is unnecessarily high
+Dummy CHECKMULTISIG argument must be zero
+OP_IF/NOTIF argument must be minimal
+Signature must be zero for failed CHECK(MULTI)SIG operation
+NOPx reserved for soft-fork upgrades
+Witness version reserved for soft-fork upgrades
+Taproot version reserved for soft-fork upgrades
+OP_SUCCESSx reserved for soft-fork upgrades
+Public key version reserved for soft-fork upgrades
+Public key is neither compressed or uncompressed
+Stack size must be exactly one after execution
+Witness program has incorrect length
+Witness program was passed an empty witness
+Witness program hash mismatch
+Witness requires empty scriptSig
+Witness requires only-redeemscript scriptSig
+Witness provided for non-witness script
+Using non-compressed keys in segwit
+Invalid Schnorr signature size
+Invalid Schnorr signature hash type
+Invalid Schnorr signature
+Invalid Taproot control block size
+Too much signature validation relative to witness weight
+OP_CHECKMULTISIG(VERIFY) is not available in tapscript
+OP_IF/NOTIF argument must be minimal in tapscript
+Empty public key in tapscript
+Using OP_CODESEPARATOR in non-witness script
+Signature is found in scriptCode
+Script number overflowed or is non-minimally encoded
+unknown error

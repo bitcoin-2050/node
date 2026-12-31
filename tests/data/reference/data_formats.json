@@ -1,0 +1,8 @@
+[
+["/rest/endpoint/someresource.json", "/rest/endpoint/someresource", "JSON"],
+["/rest/endpoint/someresource.bin?p1=v1", "/rest/endpoint/someresource", "BINARY"],
+["/rest/endpoint/someresource.hex?p1=v1&p2=v2", "/rest/endpoint/someresource", "HEX"],
+["/rest/endpoint/someresource.json&p1=v1", "/rest/endpoint/someresource.json&p1=v1", "UNDEF"],
+["/rest/endpoint/someresource?p1=v1", "/rest/endpoint/someresource", "UNDEF"],
+["/rest/endpoint/someresource?p1=v1.json", "/rest/endpoint/someresource", "UNDEF"]
+]

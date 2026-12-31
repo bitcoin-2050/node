@@ -1,0 +1,16 @@
+[
+["/rest/endpoint/someresource.json?p1=v1&p2=v2%", "p1", "v1"],
+["/rest/endpoint/someresource.json?p1=v1&p2=v2%", "p2", "v2%"],
+["localhost:8080/rest/headers/someresource.json", "p1", false],
+["localhost:8080/rest/endpoint/someresource.json?p1=v1", "p1", "v1"],
+["localhost:8080/rest/endpoint/someresource.json?p1=v1", "p2", false],
+["/rest/endpoint/someresource.json?p1=v1&p2=v2", "p1", "v1"],
+["/rest/endpoint/someresource.json?p1=v1&p2=v2", "p2", "v2"],
+["/rest/endpoint/someresource.json?p1=v1&p1=v2", "p1", "v1"],
+["/rest/endpoint/someresource.json&p1=v1&p2=v2", "p1", false],
+["/rest/endpoint/someresource.json?p1=v1%20&p2=100%25", "p1", "v1 "],
+["/rest/endpoint/someresource.json?p1=v1%20&p2=100%25", "p2", "100%"],
+["/rest/endpoint/someresource.json?p=a%26b%3Dc%23frag&other=x", "p", "a&b=c#frag"],
+["/rest/endpoint/someresource.json?p=a%26b%3Dc%23frag&other=x", "other", "x"],
+["/rest/endpoint/someresource.json%3Fp1%3Dv1%26p2%3D100%25", "p1", false]
+]

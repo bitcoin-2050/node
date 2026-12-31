@@ -1,0 +1,25 @@
+# The chain quick. Every one of its nodes needs this same file: -chainfile=<this file>.
+
+name=quick
+
+# Its first block. Changed, it is another chain.
+genesis_message=The first block of quick
+genesis_time=1798485331
+genesis_nonce=198
+genesis_hash=0009247d74c62664a2841bc0af5c42b99f6949ce12cd874df936e28f34bd792f
+
+# What judges its blocks. A number changed here makes another chain too: its nodes do not speak to the others.
+first_bits=2001ffff
+seconds_between_blocks=1
+blocks_between_adjustments=10
+reward=7.00000000
+blocks_between_halvings=8
+
+# Where its nodes listen, and how its addresses begin.
+port=25637
+rpc_port=25636
+address_start=quick
+key_hash_address_byte=28
+script_hash_address_byte=63
+
+# Nodes to ask first, one a line: seed=203.0.113.7:25637

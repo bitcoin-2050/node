@@ -1,0 +1,25 @@
+{
+"EncodeBase32": [
+["", "", ""],
+["f", "my======", "my"],
+["fo", "mzxq====", "mzxq"],
+["foo", "mzxw6===", "mzxw6"],
+["foob", "mzxw6yq=", "mzxw6yq"],
+["fooba", "mzxw6ytb", "mzxw6ytb"],
+["foobar", "mzxw6ytboi======", "mzxw6ytboi"]
+],
+"DecodeBase32": [
+["AWSX3VPPinvalid", false],
+["AWSX3VPP", true],
+["invalid\u0000", false],
+["AWSX3VPP\u0000invalid", false],
+["========", false],
+["a=======", false],
+["aa======", true],
+["aaa=====", false],
+["aaaa====", true],
+["aaaaa===", true],
+["aaaaaa==", false],
+["aaaaaaa=", true]
+]
+}

@@ -1,0 +1,352 @@
+[package]
+name = "bitcoin2050-fuzz"
+version = "0.0.0"
+description = "Fuzz targets of the node's own decoders (run with `cargo +nightly fuzz run <target>` from the node directory)."
+edition = "2024"
+license = "AGPL-3.0-or-later"
+publish = false
+
+[package.metadata]
+cargo-fuzz = true
+
+[dependencies]
+bitcoin2050 = { path = ".." }
+# Hashes, headers and blocks, to aim a check at the payload's own header.
+bitcoin2050-primitives = "1.0.0"
+# The networks, the default signet's challenge and its genesis hash.
+bitcoin2050-consensus = "1.0.0"
+# The script flags of the chain the mempool target reads.
+bitcoin2050-script = "1.0.0"
+# The verdict on an input, for the verifier of the mempool target.
+bitcoin2050-validation = "1.0.0"
+# The magic the records of the block files start with.
+bitcoin2050-block-files = "1.0.0"
+# The bounded decoders of a peer's requests, as the node's link decodes them.
+bitcoin2050-p2p = "1.0.0"
+# The request for the spent coins of a block and its answer (BIP-455).
+bitcoin2050-swiftsync = "1.0.0"
+# The archive's feature: its identifier and its bound.
+bitcoin2050-partial-archives = "1.0.0"
+# libFuzzer driver used by cargo-fuzz.
+libfuzzer-sys = "0.4"
+# The RPC target reads its replies back as JSON; the version the node already uses.
+serde_json = "1"
+
+# Own workspace: fuzzing builds with nightly and sanitizers, apart from the main workspace.
+[workspace]
+members = ["."]
+
+# The lints of the node, which another workspace cannot inherit.
+[lints.rust]
+unsafe_code = "deny"
+unused_must_use = "deny"
+unused_qualifications = "warn"
+unreachable_pub = "warn"
+
+[lints.clippy]
+pedantic = { level = "warn", priority = -1 }
+# Errors are never swallowed, and external data never panics the process.
+unwrap_used = "deny"
+expect_used = "deny"
+panic = "deny"
+let_underscore_must_use = "deny"
+indexing_slicing = "warn"
+todo = "deny"
+unimplemented = "deny"
+dbg_macro = "deny"
+min_ident_chars = "warn"
+too_many_lines = "warn"
+cognitive_complexity = "warn"
+nonminimal_bool = "warn"
+allow_attributes_without_reason = "warn"
+shadow_unrelated = "warn"
+
+[[bin]]
+name = "serve_requests"
+path = "fuzz_targets/serve_requests.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "take_block_bytes"
+path = "fuzz_targets/take_block_bytes.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "address_messages"
+path = "fuzz_targets/address_messages.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "undo_record"
+path = "fuzz_targets/undo_record.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "index_log"
+path = "fuzz_targets/index_log.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "block_file_record"
+path = "fuzz_targets/block_file_record.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "peers_file"
+path = "fuzz_targets/peers_file.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "compact_block_rebuild"
+path = "fuzz_targets/compact_block_rebuild.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "signet_solution"
+path = "fuzz_targets/signet_solution.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "mempool_transaction"
+path = "fuzz_targets/mempool_transaction.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "mempool_file"
+path = "fuzz_targets/mempool_file.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "http_request"
+path = "fuzz_targets/http_request.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "psbt"
+path = "fuzz_targets/psbt.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "rpc_request"
+path = "fuzz_targets/rpc_request.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "rpc_text_decoders"
+path = "fuzz_targets/rpc_text_decoders.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "zmtp_peer"
+path = "fuzz_targets/zmtp_peer.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "archive_choice_file"
+path = "fuzz_targets/archive_choice_file.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "archive_feature"
+path = "fuzz_targets/archive_feature.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "archive_limit_file"
+path = "fuzz_targets/archive_limit_file.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "feature_payload"
+path = "fuzz_targets/feature_payload.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "serve_spent_coins"
+path = "fuzz_targets/serve_spent_coins.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "wallet_descriptor"
+path = "fuzz_targets/wallet_descriptor.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "fee_estimates_file"
+path = "fuzz_targets/fee_estimates_file.rs"
+test = false
+doc = false
+
+[[bin]]
+name = "tools_json"
+path = "fuzz_targets/tools_json.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "tools_config"
+path = "fuzz_targets/tools_config.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "cli_http_response"
+path = "fuzz_targets/cli_http_response.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "descriptor_wallet"
+path = "fuzz_targets/descriptor_wallet.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "wallet_dump"
+path = "fuzz_targets/wallet_dump.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "wallet_journal"
+path = "fuzz_targets/wallet_journal.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "tx_hex"
+path = "fuzz_targets/tx_hex.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "tx_sign"
+path = "fuzz_targets/tx_sign.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "util_command_line"
+path = "fuzz_targets/util_command_line.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "compact_record"
+path = "fuzz_targets/compact_record.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "block_filter_request"
+path = "fuzz_targets/block_filter_request.rs"
+test = false
+doc = false
+
+[[bin]]
+name = "legacy_wallet"
+path = "fuzz_targets/legacy_wallet.rs"
+test = false
+doc = false
+
+[[bin]]
+name = "wallet_migration"
+path = "fuzz_targets/wallet_migration.rs"
+test = false
+doc = false
+
+[[bin]]
+name = "filter_index_file"
+path = "fuzz_targets/filter_index_file.rs"
+test = false
+doc = false
+
+[[bin]]
+name = "transaction_index_run"
+path = "fuzz_targets/transaction_index_run.rs"
+test = false
+doc = false
+
+[[bin]]
+name = "proxy_answers"
+path = "fuzz_targets/proxy_answers.rs"
+test = false
+doc = false
+
+[[bin]]
+name = "tor_control_replies"
+path = "fuzz_targets/tor_control_replies.rs"
+test = false
+doc = false
+
+[[bin]]
+name = "peer_endpoint_text"
+path = "fuzz_targets/peer_endpoint_text.rs"
+test = false
+doc = false
+
+[[bin]]
+name = "transactions_proof"
+path = "fuzz_targets/transactions_proof.rs"
+test = false
+doc = false
+
+[[bin]]
+name = "address_index_page"
+path = "fuzz_targets/address_index_page.rs"
+test = false
+doc = false

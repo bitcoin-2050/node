@@ -1,0 +1,42 @@
+# The dependencies of the fuzz targets, under the rules of `deny.toml` at the root of the node, with
+# the licenses this workspace meets and libFuzzer's:
+#   cargo deny --manifest-path fuzz/Cargo.toml --config fuzz/deny.toml check
+
+[graph]
+all-features = true
+
+[advisories]
+ignore = []
+yanked = "deny"
+
+[licenses]
+include-dev = true
+unused-allowed-license = "deny"
+unused-license-exception = "deny"
+allow = [
+    # The node and its fast crates.
+    "AGPL-3.0-or-later",
+    "MIT",
+    "Apache-2.0",
+    # foldhash, through the maps of `serde_json`.
+    "Zlib",
+    # The curve library.
+    "CC0-1.0",
+]
+exceptions = [
+    # libfuzzer-sys declares `(MIT OR Apache-2.0) AND NCSA`: the bundled libFuzzer C++
+    # sources are NCSA (University of Illinois/NCSA, BSD-style, permissive). Linked
+    # only into fuzzing binaries.
+    { crate = "libfuzzer-sys", allow = ["NCSA"] },
+]
+confidence-threshold = 0.93
+
+[bans]
+multiple-versions = "deny"
+wildcards = "deny"
+allow-wildcard-paths = true
+
+[sources]
+unknown-registry = "deny"
+unknown-git = "deny"
+allow-registry = ["https://github.com/rust-lang/crates.io-index"]

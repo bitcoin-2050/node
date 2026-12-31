@@ -1,0 +1,113 @@
+[package]
+name = "bitcoin2050"
+version = "1.0.0"
+description = "A faster, lighter Bitcoin node."
+authors = ["Mounir R'Quiba"]
+edition = "2024"
+rust-version = "1.100"
+license = "AGPL-3.0-or-later"
+homepage = "https://bitcoin2050.org"
+repository = "https://github.com/bitcoin-2050/node"
+readme = "README.md"
+keywords = ["bitcoin", "node", "wallet", "mining"]
+categories = ["cryptography::cryptocurrencies"]
+# A program, built from its repository: crates.io has its libraries.
+publish = false
+
+[dependencies]
+bitcoin2050-block-codec = "1.0.0"
+bitcoin2050-block-files = "1.0.0"
+bitcoin2050-block-template = "1.0.0"
+bitcoin2050-compact-encoding = "1.0.0"
+bitcoin2050-consensus = "1.0.0"
+bitcoin2050-mempool-cluster = "1.0.0"
+bitcoin2050-miniscript = "1.0.0"
+bitcoin2050-obfuscation = "1.0.0"
+bitcoin2050-p2p = "1.0.0"
+bitcoin2050-partial-archives = "1.0.0"
+bitcoin2050-primitives = "1.0.0"
+bitcoin2050-script = "1.0.0"
+bitcoin2050-snapshot = "1.0.0"
+bitcoin2050-swiftsync = "1.0.0"
+bitcoin2050-timed-stream = "1.0.0"
+bitcoin2050-utxo-store = "1.0.0"
+bitcoin2050-validation = "1.0.0"
+bitcoin2050-zmtp = "1.0.0"
+bitcoin2050-zstd = "1.0.0"
+# The encryption of the wallet, its keys and its signatures. Each library wipes what it has of a key once it is done.
+aes = { version = "0.9", features = ["zeroize"] }
+hmac = { version = "=0.13.0", features = ["zeroize"] }
+secp256k1 = "=0.33.1"
+sha2 = { version = "=0.11.3", features = ["zeroize"] }
+zeroize = "1.9"
+# The fingerprint of the set of coins (MuHash3072).
+chacha20 = { version = "=0.10.2", features = ["zeroize"] }
+num-bigint = "0.4"
+getrandom = "0.4"
+# The checksums of the address index's files (XXH64), as in the crates that write the node's other files.
+twox-hash = { version = "2", default-features = false, features = ["xxhash64"] }
+serde = "1"
+# The order of an object's keys is kept: `sendmany` names its recipients by position. And a number stays as it was written: read as a real number of
+# the processor, an amount would be another one.
+serde_json = { version = "1", features = ["arbitrary_precision", "preserve_order"] }
+signal-hook = "0.3"
+
+[target.'cfg(unix)'.dependencies]
+# The interface of mining software, over a Unix socket.
+bitcoin2050-ipc = "1.0.0"
+# What the standard library cannot ask of the system: socket options before binding, the limit
+# of open files, a terminal without echo.
+rustix = { version = "1.1", features = ["event", "fs", "net", "process", "std", "termios"] }
+
+[target.'cfg(windows)'.dependencies]
+# What the standard library cannot ask of the system: a wait on several sockets.
+rustix = { version = "1.1", features = ["event", "net", "std"] }
+# The mode of a console: a password typed without its echo.
+winapi-util = "0.1"
+
+[dev-dependencies]
+bitcoin2050-swiftsync = { version = "1.0.0", features = ["insecure-fixed-secrets"] }
+bitcoin2050-utxo-store = { version = "1.0.0", features = ["test-support"] }
+bitcoin2050-validation = { version = "1.0.0", features = ["test-support"] }
+# Builds and mines the chains of the tests, so that an error of the node cannot hide in them.
+bitcoin = "0.32"
+# Measures the memory a write of the state takes.
+dhat = "0.3"
+# Sends urgent data on an open connection.
+socket2 = "0.6"
+
+# The crates are optimized together. `thin`, in sixteen units, takes no more memory to build than each crate alone;
+# `fat` takes about twice as much, close to all that a computer of 8 GB has.
+[profile.release]
+debug = "line-tables-only"
+lto = "thin"
+codegen-units = 16
+
+[lints.rust]
+unsafe_code = "deny"
+unused_must_use = "deny"
+unused_qualifications = "warn"
+unreachable_pub = "warn"
+
+[lints.clippy]
+pedantic = { level = "warn", priority = -1 }
+# Errors are never swallowed, and external data never panics the process.
+unwrap_used = "deny"
+expect_used = "deny"
+panic = "deny"
+let_underscore_must_use = "deny"
+indexing_slicing = "warn"
+todo = "deny"
+unimplemented = "deny"
+dbg_macro = "deny"
+min_ident_chars = "warn"
+too_many_lines = "warn"
+cognitive_complexity = "warn"
+nonminimal_bool = "warn"
+allow_attributes_without_reason = "warn"
+shadow_unrelated = "warn"
+
+# The fuzz targets are a workspace of their own: they build with nightly and sanitizers.
+[workspace]
+members = ["."]
+exclude = ["fuzz"]

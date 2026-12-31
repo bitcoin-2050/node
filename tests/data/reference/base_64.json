@@ -1,0 +1,23 @@
+{
+"EncodeBase64": [
+["", ""],
+["f", "Zg=="],
+["fo", "Zm8="],
+["foo", "Zm9v"],
+["foob", "Zm9vYg=="],
+["fooba", "Zm9vYmE="],
+["foobar", "Zm9vYmFy"],
+[{"bytes": "ff01ff"}, "/wH/"],
+["foobar", "Zm9vYmFy"]
+],
+"DecodeBase64": [
+["nQB/pZw=", true],
+["invalid\u0000", false],
+["nQB/pZw=\u0000invalid", false],
+["nQB/pZw=invalid\u0000", false],
+["====", false],
+["a===", false],
+["YQ==", true],
+["YWE=", true]
+]
+}

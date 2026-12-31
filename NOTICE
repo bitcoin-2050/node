@@ -1,0 +1,37 @@
+Bitcoin 2050
+Copyright 2026 Mounir R'Quiba
+
+In tests/data, `command-lines/`, `reference/` and `script-error-texts.txt` come from Bitcoin Core (version
+32.1), and the files of `snapshots/` and of `wallets/` were written by its programs, or by those of Bitcoin
+Knots (version 29.4). The values that the files of src/ named `known_*_tests.rs` and `reference_tests.rs`
+hold, and those that the tests of src/peer_clocks.rs, src/ban_list/, src/block_filter.rs, src/chain_work.rs,
+src/coins_cache.rs, src/header_presync.rs, src/logging/rate_limit.rs, src/mempool/limits.rs, src/mempool/replacement.rs,
+src/partial_merkle_tree.rs, src/psbt/, src/rest/block_data.rs, src/rpc/methods/block_stats.rs,
+src/tx_relay/announcement.rs, src/wallet/context/place_tests.rs, src/wallet/model/sync.rs,
+src/wallet/rpc/wallets.rs, src/wallet/spend/replaced_input.rs, src/wallet/spend/rounds_tests.rs,
+tests/rpc_chain_orders.rs and tests/rpc_peer_control.rs call known, come from the tests of Bitcoin Core too.
+Copyright (c) 2009-2026 The Bitcoin Core developers and The Bitcoin Knots developers, under the MIT
+license:
+
+Permission is hereby granted, free of charge, to any person obtaining a copy
+of this software and associated documentation files (the "Software"), to deal
+in the Software without restriction, including without limitation the rights
+to use, copy, modify, merge, publish, distribute, sublicense, and/or sell
+copies of the Software, and to permit persons to whom the Software is
+furnished to do so, subject to the following conditions:
+
+The above copyright notice and this permission notice shall be included in
+all copies or substantial portions of the Software.
+
+THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
+IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
+FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
+AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
+LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
+OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN
+THE SOFTWARE.
+
+`bip158/testnet-19.json` comes from the BIPs repository (github.com/bitcoin/bips), BIP158 by Olaoluwa
+Osuntokun and Alex Akselrod.
+
+`blocks/` and `signet/` are blocks of the public chains.

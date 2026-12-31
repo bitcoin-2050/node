@@ -1,0 +1,14 @@
+None: accepted
+SpendMatureCoin: accepted
+SpendInChain: accepted
+CoinbaseOverpays: bad-cb-amount
+WrongMerkleRoot: bad-txnmrklroot
+WrongBits: bad-diffbits
+TimeTooOld: time-too-old
+SpendMissingCoin: bad-txns-inputs-missingorspent
+SpendImmatureCoinbase: bad-txns-premature-spend-of-coinbase
+OutputsExceedInputs: bad-txns-in-belowout
+DuplicateLastTransaction: bad-txns-duplicate
+MissingCoinbaseHeight: bad-cb-height
+HighHash: high-hash
+MissingCoinbase: bad-cb-missing
