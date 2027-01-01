@@ -1,0 +1,251 @@
+# Copyright (c) 2026 Mounir R'Quiba. AGPL-3.0 or later, see LICENSE. https://bitcoin2050.org
+#
+# The programs of a version, built from its tag: one archive for each system, and SHA256SUMS, on a draft of its release.
+# tools/release/README.md says how to start it, and what each file is.
+#
+# Started by a tag v*, or by hand for a tag that exists. Nothing here publishes: a person reads the draft, and does it. A
+# release already published is refused: its files never change.
+#
+# A build runs code of every library that it compiles, and nothing on a machine separates one step from the next. So the
+# jobs that build and try have a token that can only read, and no secret. The one job that can write compiles nothing, and
+# takes from the others the archives that it expects, and nothing else.
+#
+# Two clones, side by side: `source` is the commit of the tag, that the programs are built from, and `scripts` is the commit
+# of this file, which a tag older than it does not have. The tag is read once: every build takes the commit that it named.
+name: release
+
+on:
+  push:
+    tags: ['v*']
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: A tag that exists, such as v1.0.0
+        required: true
+        type: string
+
+permissions: {}
+
+# The second one started for a tag waits: both would write the same files.
+concurrency:
+  group: release-${{ inputs.tag || github.ref_name }}
+  cancel-in-progress: false
+
+env:
+  TAG: ${{ inputs.tag || github.ref_name }}
+  CARGO_TERM_COLOR: never
+
+defaults:
+  run:
+    shell: bash
+
+jobs:
+  check:
+    name: the tag
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    permissions:
+      contents: read
+    outputs:
+      version: ${{ steps.tag.outputs.version }}
+      commit: ${{ steps.tag.outputs.commit }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          path: scripts
+          persist-credentials: false
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          # In full: a branch of that name would be taken first.
+          ref: refs/tags/${{ env.TAG }}
+          path: source
+          persist-credentials: false
+      - name: The tests of these scripts
+        run: python3 -B -m unittest discover -s scripts/tools/release
+      - id: tag
+        name: The version of the tag is that of its Cargo.toml
+        run: python3 scripts/tools/release/finish_release.py source "$TAG" source | tee -a "$GITHUB_OUTPUT"
+      - name: The release is not published yet
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          published=$(gh api --paginate "repos/$GITHUB_REPOSITORY/releases" --jq '.[] | select(.tag_name == env.TAG and (.draft | not)) | .html_url')
+          [ -z "$published" ] || { echo "already published, its files never change: $published" >&2; exit 1; }
+
+  build:
+    name: build, ${{ matrix.system }}
+    needs: check
+    runs-on: ${{ matrix.machine }}
+    # An old Debian for Linux: a program built with its C library starts on every Linux that came after.
+    container: ${{ matrix.container }}
+    timeout-minutes: 90
+    permissions:
+      contents: read
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - system: linux-x86_64
+            machine: ubuntu-24.04
+            container: buildpack-deps:bullseye@sha256:30d62be8c0d1960899261429cd3960bccffbd075f324adae967c79f410bde24f
+            python: python3
+          - system: linux-aarch64
+            machine: ubuntu-24.04-arm
+            container: buildpack-deps:bullseye@sha256:30d62be8c0d1960899261429cd3960bccffbd075f324adae967c79f410bde24f
+            python: python3
+          - system: macos-aarch64
+            machine: macos-26
+            python: python3
+          - system: macos-x86_64
+            machine: macos-26-intel
+            python: python3
+          - system: windows-x86_64
+            machine: windows-2025
+            python: python
+    env:
+      # What the matrix says reaches the scripts as variables, never as a part of their text.
+      SYSTEM: ${{ matrix.system }}
+      PYTHON: ${{ matrix.python }}
+    steps:
+      - name: The files of the clones as they were committed
+        if: runner.os == 'Windows'
+        run: git config --global core.autocrlf false
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          path: scripts
+          persist-credentials: false
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ needs.check.outputs.commit }}
+          path: source
+          persist-credentials: false
+      - name: Rust, where the machine does not have it
+        if: matrix.container
+        run: |
+          bash scripts/tools/release/install_rust.sh source
+          echo "${CARGO_HOME:-$HOME/.cargo}/bin" >>"$GITHUB_PATH"
+          # The container is another user than the one the clone belongs to.
+          git config --global --add safe.directory "$PWD/source"
+      - name: Rust, at the version that the source asks for
+        if: ${{ !matrix.container }}
+        working-directory: source
+        run: rustup toolchain install --no-self-update
+      - name: The archive
+        run: $PYTHON scripts/tools/release/build_archive.py source "$SYSTEM" archives
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: archive-${{ matrix.system }}
+          path: archives/bitcoin2050-*
+          if-no-files-found: error
+          retention-days: 7
+
+  try:
+    name: try, ${{ matrix.system }}, on ${{ matrix.place }}
+    needs: build
+    runs-on: ${{ matrix.machine }}
+    container: ${{ matrix.container }}
+    timeout-minutes: 20
+    permissions:
+      contents: read
+    strategy:
+      fail-fast: false
+      matrix:
+        # Never the machine that built, which has what a build needs: an older one. The texts say which ones.
+        include:
+          - system: linux-x86_64
+            place: Debian 12
+            machine: ubuntu-24.04
+            container: python:3.13-slim-bookworm@sha256:e7eb637a371cde6969075753238611dfda78dc9eeea4b5790708ebf4f1addee7
+            python: python3
+          - system: linux-x86_64
+            place: Ubuntu 22.04
+            machine: ubuntu-22.04
+            python: python3
+          - system: linux-aarch64
+            place: Debian 12
+            machine: ubuntu-24.04-arm
+            container: python:3.13-slim-bookworm@sha256:e7eb637a371cde6969075753238611dfda78dc9eeea4b5790708ebf4f1addee7
+            python: python3
+          - system: linux-aarch64
+            place: Ubuntu 22.04
+            machine: ubuntu-22.04-arm
+            python: python3
+          - system: macos-aarch64
+            place: macOS 15
+            machine: macos-15
+            python: python3
+          - system: macos-x86_64
+            place: macOS 15
+            machine: macos-15-intel
+            python: python3
+          - system: windows-x86_64
+            place: Windows Server 2022
+            machine: windows-2022
+            python: python
+    env:
+      PYTHON: ${{ matrix.python }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          path: scripts
+          persist-credentials: false
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: archive-${{ matrix.system }}
+          path: archives
+      - name: Start, mine, pay, stop, start again
+        run: $PYTHON scripts/tools/release/try_archive.py archives/bitcoin2050-*
+
+  draft:
+    name: the draft
+    needs: [check, build, try]
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    # The one job that writes. It compiles nothing, and runs none of the programs.
+    permissions:
+      contents: write
+      id-token: write
+      attestations: write
+    env:
+      VERSION: ${{ needs.check.outputs.version }}
+      COMMIT: ${{ needs.check.outputs.commit }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          path: scripts
+          persist-credentials: false
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          pattern: archive-*
+          merge-multiple: true
+          path: archives
+      - name: SHA256SUMS, once every archive is there, of that commit, and nothing else
+        run: python3 scripts/tools/release/finish_release.py sums archives "$VERSION" "$COMMIT"
+      - name: Where each file comes from, signed by GitHub
+        uses: actions/attest-build-provenance@4d101475d8b20a2381f78447822ac1eab6504dd8 # v4.2.2
+        with:
+          subject-path: archives/*
+      - name: The files, on a draft
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          is_draft=$(gh api --paginate "repos/$GITHUB_REPOSITORY/releases" --jq '.[] | select(.tag_name == env.TAG) | .draft')
+          case $is_draft in
+            "")
+              python3 scripts/tools/release/finish_release.py notes "$VERSION" "$COMMIT" >"$RUNNER_TEMP/notes.md"
+              gh release create "$TAG" archives/* --repo "$GITHUB_REPOSITORY" --draft --verify-tag \
+                --title "Bitcoin 2050 $VERSION" --notes-file "$RUNNER_TEMP/notes.md"
+              ;;
+            # Its text may have been changed by hand since: it is left as it is.
+            true) gh release upload "$TAG" archives/* --repo "$GITHUB_REPOSITORY" --clobber ;;
+            *) echo "$TAG is published, or has several drafts: $is_draft" >&2; exit 1 ;;
+          esac
+      - name: GitHub has the files that were built, and nothing else, and the tag has not moved
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          now=$(gh api "repos/$GITHUB_REPOSITORY/commits/tags/$TAG" --jq .sha)
+          [ "$now" = "$COMMIT" ] || { echo "$TAG is at $now, and the archives come from $COMMIT" >&2; exit 1; }
+          gh release download "$TAG" --repo "$GITHUB_REPOSITORY" --dir attached
+          python3 scripts/tools/release/finish_release.py same archives attached
+          echo "The draft of $TAG is complete. Nobody sees it until you publish it: https://github.com/$GITHUB_REPOSITORY/releases" >>"$GITHUB_STEP_SUMMARY"

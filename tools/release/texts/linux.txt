@@ -1,0 +1,3 @@
+ON LINUX
+
+It needs the C library {oldest} or later: that of Debian 11, Ubuntu 20.04, and what came after. Alpine has another one: build the node from its source there. Each release is tried on Debian 12 and Ubuntu 22.04 before it is published.

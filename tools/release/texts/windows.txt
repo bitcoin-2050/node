@@ -1,0 +1,13 @@
+ON WINDOWS
+
+The programs are for Windows {oldest} or later, 64 bits, the oldest that their compiler is made for. Each release is tried on Windows Server 2022 before it is published, and on nothing older.
+
+They do not have the signature of a publisher known to Microsoft. If you open one from its folder, Windows may say that it protected your computer. Check the SHA-256 of the archive first, as below. If it is the right one, "More info", then "Run anyway", lets that program through, and no other.
+
+An antivirus may set a program aside, because it is new or because it is about Bitcoin. If the SHA-256 is the right one, take that file back from its quarantine, and leave the antivirus on.
+
+Where Smart App Control of Windows 11 is on, it refuses programs that it does not know and that have no signature: these do not start there.
+
+The firewall may ask whether other computers may reach the node: it works with either answer.
+
+The commands of this page are for PowerShell, the terminal of Windows. Get-FileHash writes the SHA-256 in capital letters: it is the same one.

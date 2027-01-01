@@ -2,3 +2,4 @@ target/
 fuzz/target/
 fuzz/corpus/
 fuzz/coverage/
+__pycache__/

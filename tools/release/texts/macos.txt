@@ -1,0 +1,5 @@
+ON macOS
+
+The programs ask for macOS {oldest} or later. Each release is tried on macOS 15 before it is published, and on nothing older.
+
+They do not have the signature of a developer known to Apple. When a browser downloaded the archive, macOS marks every file of it, and stops each program at its first start, in the Terminal too. Check the SHA-256 of the archive first, as below. If it is the right one, start the program once, then open System Settings, Privacy & Security, and scroll down: "Open Anyway" lets that program through, and no other. Do it for bitcoin2050d, then for bitcoin2050-cli.
