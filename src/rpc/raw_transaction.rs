@@ -187,13 +187,13 @@ pub(crate) fn parse_outputs(
     let mut paid_scripts = SeenItems::new();
     let mut has_data = false;
     for (name, value) in output_pairs(outputs)? {
+        let is_data = name == DATA_KEY;
+        if is_data && has_data {
+            return Err(invalid_parameter(DATA_GIVEN_TWICE));
+        }
+        has_data |= is_data;
         let output = parse_output(name, value, chain)?;
-        if name == DATA_KEY {
-            if has_data {
-                return Err(invalid_parameter(DATA_GIVEN_TWICE));
-            }
-            has_data = true;
-        } else if !paid_scripts.is_first(output.script_pubkey.clone()) {
+        if !is_data && !paid_scripts.is_first(output.script_pubkey.clone()) {
             return Err(invalid_parameter(&address_given_twice(name)));
         }
         parsed.push(output);
@@ -366,6 +366,12 @@ mod tests {
             (
                 input.clone(),
                 &json!([{"data": "00"}, {"data": "01"}]),
+                "Invalid parameter, duplicate key: data",
+            ),
+            // Given twice, whatever the second one holds.
+            (
+                input.clone(),
+                &json!([{"data": "00"}, {"data": "zz"}]),
                 "Invalid parameter, duplicate key: data",
             ),
             (
