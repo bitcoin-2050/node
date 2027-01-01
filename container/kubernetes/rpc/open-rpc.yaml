@@ -1,0 +1,27 @@
+# Copyright (c) 2026 Mounir R'Quiba. AGPL-3.0 or later, see LICENSE. https://bitcoin2050.org
+apiVersion: apps/v1
+kind: StatefulSet
+metadata:
+  name: bitcoin2050
+spec:
+  template:
+    spec:
+      containers:
+        - name: node
+          env:
+            - name: RPC_USER_LINE
+              valueFrom:
+                secretKeyRef:
+                  name: bitcoin2050-rpc
+                  key: rpcauth
+          args:
+            - -rpcauth=$(RPC_USER_LINE)
+            - -rpcbind=0.0.0.0
+            # The addresses that clusters give to their pods. None of them comes from the internet.
+            - -rpcallowip=10.0.0.0/8
+            - -rpcallowip=172.16.0.0/12
+            - -rpcallowip=192.168.0.0/16
+            - -rpcallowip=100.64.0.0/10
+          ports:
+            - name: rpc
+              containerPort: 8332

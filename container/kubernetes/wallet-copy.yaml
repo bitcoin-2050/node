@@ -1,0 +1,52 @@
+# Copyright (c) 2026 Mounir R'Quiba. AGPL-3.0 or later, see LICENSE. https://bitcoin2050.org
+#
+# A pod beside the node, for the time to take a copy of a wallet out of its volume, or to put one back: the image of the node
+# has no program to read nor write a file. It sees the volume at /data, calls nobody, and ends by itself after an hour.
+apiVersion: v1
+kind: Pod
+metadata:
+  name: wallet-copy
+  namespace: bitcoin2050
+spec:
+  restartPolicy: Never
+  activeDeadlineSeconds: 3600
+  terminationGracePeriodSeconds: 1
+  automountServiceAccountToken: false
+  enableServiceLinks: false
+  # On the machine of the node: most volumes are for one machine at a time.
+  affinity:
+    podAffinity:
+      requiredDuringSchedulingIgnoredDuringExecution:
+        - topologyKey: kubernetes.io/hostname
+          labelSelector:
+            matchLabels:
+              app.kubernetes.io/name: bitcoin2050
+  # The user of the node: its files are for it alone.
+  securityContext:
+    runAsNonRoot: true
+    runAsUser: 65532
+    runAsGroup: 65532
+    seccompProfile:
+      type: RuntimeDefault
+  containers:
+    - name: files
+      image: docker.io/library/busybox:1.38.0
+      command: [sleep, "3600"]
+      securityContext:
+        allowPrivilegeEscalation: false
+        readOnlyRootFilesystem: true
+        capabilities:
+          drop: [ALL]
+      resources:
+        requests:
+          cpu: 10m
+          memory: 16Mi
+        limits:
+          memory: 64Mi
+      volumeMounts:
+        - name: data
+          mountPath: /data
+  volumes:
+    - name: data
+      persistentVolumeClaim:
+        claimName: data-bitcoin2050-0

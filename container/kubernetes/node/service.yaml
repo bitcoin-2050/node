@@ -1,0 +1,15 @@
+# Copyright (c) 2026 Mounir R'Quiba. AGPL-3.0 or later, see LICENSE. https://bitcoin2050.org
+#
+# The name of the node in the cluster, for other nodes: bitcoin2050.bitcoin2050.svc
+apiVersion: v1
+kind: Service
+metadata:
+  name: bitcoin2050
+spec:
+  clusterIP: None
+  selector:
+    app.kubernetes.io/name: bitcoin2050
+  ports:
+    - name: peers
+      port: 8333
+      targetPort: peers

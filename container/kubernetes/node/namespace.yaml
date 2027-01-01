@@ -1,0 +1,8 @@
+# Copyright (c) 2026 Mounir R'Quiba. AGPL-3.0 or later, see LICENSE. https://bitcoin2050.org
+apiVersion: v1
+kind: Namespace
+metadata:
+  name: bitcoin2050
+  labels:
+    # The cluster refuses here any pod that asks for more rights than the node has.
+    pod-security.kubernetes.io/enforce: restricted

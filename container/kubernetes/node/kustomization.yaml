@@ -1,0 +1,21 @@
+# Copyright (c) 2026 Mounir R'Quiba. AGPL-3.0 or later, see LICENSE. https://bitcoin2050.org
+#
+# One node, whose commands are answered inside its pod alone: kubectl apply -k <this directory>
+apiVersion: kustomize.config.k8s.io/v1beta1
+kind: Kustomization
+namespace: bitcoin2050
+
+resources:
+  - namespace.yaml
+  - service.yaml
+  - statefulset.yaml
+
+images:
+  - name: ghcr.io/bitcoin-2050/bitcoin-node
+    newTag: 1.0.0
+
+# The name that the cluster gives it changes with what it says: a new setting starts the node again by itself.
+configMapGenerator:
+  - name: bitcoin2050
+    files:
+      - bitcoin.conf

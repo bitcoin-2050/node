@@ -1,0 +1,90 @@
+# Copyright (c) 2026 Mounir R'Quiba. AGPL-3.0 or later, see LICENSE. https://bitcoin2050.org
+apiVersion: apps/v1
+kind: StatefulSet
+metadata:
+  name: bitcoin2050
+  labels:
+    app.kubernetes.io/name: bitcoin2050
+spec:
+  serviceName: bitcoin2050
+  # One node for one volume: a second one would have its own chain to download.
+  replicas: 1
+  selector:
+    matchLabels:
+      app.kubernetes.io/name: bitcoin2050
+  template:
+    metadata:
+      labels:
+        app.kubernetes.io/name: bitcoin2050
+    spec:
+      # The node writes what it holds before it leaves. Killed before, it checks again the blocks of up to an hour.
+      terminationGracePeriodSeconds: 600
+      automountServiceAccountToken: false
+      enableServiceLinks: false
+      securityContext:
+        runAsNonRoot: true
+        runAsUser: 65532
+        runAsGroup: 65532
+        # Gives the volume to the node, once rather than at each start: it has many files.
+        fsGroup: 65532
+        fsGroupChangePolicy: OnRootMismatch
+        seccompProfile:
+          type: RuntimeDefault
+      containers:
+        - name: node
+          image: ghcr.io/bitcoin-2050/bitcoin-node
+          ports:
+            - name: peers
+              containerPort: 8333
+          securityContext:
+            allowPrivilegeEscalation: false
+            readOnlyRootFilesystem: true
+            capabilities:
+              drop: [ALL]
+          resources:
+            # With the cache of bitcoin.conf, a whole first download used 3.4 GB at most.
+            requests:
+              cpu: "1"
+              memory: 2Gi
+            limits:
+              memory: 6Gi
+          # It answers nothing while it reads its files: up to an hour is given to it.
+          startupProbe:
+            exec:
+              command: [bitcoin2050-cli, uptime]
+            periodSeconds: 5
+            timeoutSeconds: 30
+            failureThreshold: 720
+          # Ready as soon as it answers, however far it is in the chain: getblockchaininfo says where.
+          readinessProbe:
+            exec:
+              command: [bitcoin2050-cli, uptime]
+            periodSeconds: 15
+            timeoutSeconds: 10
+          # Started again after ten minutes without an answer: a node that is only busy must not be.
+          livenessProbe:
+            exec:
+              command: [bitcoin2050-cli, uptime]
+            periodSeconds: 60
+            timeoutSeconds: 30
+            failureThreshold: 10
+          volumeMounts:
+            - name: data
+              mountPath: /home/bitcoin2050/.bitcoin-2050
+            - name: settings
+              mountPath: /home/bitcoin2050/.bitcoin-2050/bitcoin.conf
+              subPath: bitcoin.conf
+              readOnly: true
+      volumes:
+        - name: settings
+          configMap:
+            name: bitcoin2050
+  volumeClaimTemplates:
+    - metadata:
+        name: data
+      spec:
+        accessModes: [ReadWriteOnce]
+        resources:
+          requests:
+            # Up to 15 GB while it checks the chain, less than 10 GB afterwards. With prune=0, a terabyte.
+            storage: 30Gi

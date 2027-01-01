@@ -1,0 +1,14 @@
+# Copyright (c) 2026 Mounir R'Quiba. AGPL-3.0 or later, see LICENSE. https://bitcoin2050.org
+#
+# Where the programs of the cluster call the node: http://bitcoin2050-rpc.bitcoin2050.svc:8332
+apiVersion: v1
+kind: Service
+metadata:
+  name: bitcoin2050-rpc
+spec:
+  selector:
+    app.kubernetes.io/name: bitcoin2050
+  ports:
+    - name: rpc
+      port: 8332
+      targetPort: rpc

@@ -1,0 +1,160 @@
+# Copyright (c) 2026 Mounir R'Quiba. AGPL-3.0 or later, see LICENSE. https://bitcoin2050.org
+#
+# The image of a version, made from the archives of its release, for amd64 and arm64, in the registry of GitHub, then the
+# same one on Docker Hub.
+# tools/image/README.md says what each script does, and the same commands make the same image on any computer.
+#
+# Started once a person has published a release, or by hand for one that is. Nothing is compiled: the programs are those that
+# the release has, and their signature is checked first. A version that the registry has already is refused.
+#
+# The image is built and used on a machine of each kind by jobs whose token can only read. The one that can write then builds
+# it again, and compares: what it publishes is, to the byte, what was tried.
+name: image
+
+on:
+  release:
+    types: [published]
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: The tag of a published release, such as v1.0.0
+        required: true
+        type: string
+
+permissions: {}
+
+# Two versions at once could both take the name `latest`.
+concurrency:
+  group: image
+  cancel-in-progress: false
+
+env:
+  TAG: ${{ inputs.tag || github.event.release.tag_name }}
+  IMAGE: ghcr.io/bitcoin-2050/bitcoin-node
+  COPY: docker.io/bitcoin2050/bitcoin-node
+
+defaults:
+  run:
+    shell: bash
+
+jobs:
+  try:
+    name: try, ${{ matrix.kind }}
+    runs-on: ${{ matrix.machine }}
+    timeout-minutes: 20
+    permissions:
+      contents: read
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - kind: amd64
+            machine: ubuntu-24.04
+          - kind: arm64
+            machine: ubuntu-24.04-arm
+    env:
+      KIND: ${{ matrix.kind }}
+      GH_TOKEN: ${{ github.token }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: The tests of these scripts
+        run: python3 -B -m unittest discover -s tools/image
+      - name: The image, for this machine
+        run: python3 tools/image/build_image.py "$TAG" --load bitcoin2050-node:tried | tee "digest-$KIND"
+      - name: Start, mine, stop, start again, and what it must refuse
+        run: python3 tools/image/try_image.py bitcoin2050-node:tried --tag "$TAG"
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: digest-${{ matrix.kind }}
+          path: digest-${{ matrix.kind }}
+          if-no-files-found: error
+          retention-days: 7
+
+  publish:
+    name: publish
+    needs: try
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    # The one job that writes. It runs nothing of the image.
+    permissions:
+      contents: read
+      packages: write
+      id-token: write
+      attestations: write
+    outputs:
+      digest: ${{ steps.image.outputs.digest }}
+    env:
+      GH_TOKEN: ${{ github.token }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          pattern: digest-*
+          merge-multiple: true
+          path: tried
+      - name: Into the registry of GitHub
+        run: docker login ghcr.io --username "$GITHUB_ACTOR" --password-stdin <<<"$GH_TOKEN"
+      - id: image
+        name: The image for both machines, without a name, if it is the one that was tried
+        run: python3 tools/image/build_image.py "$TAG" --push "$IMAGE" --tried tried | tee -a "$GITHUB_OUTPUT"
+      - name: What it holds
+        env:
+          DIGEST: ${{ steps.image.outputs.digest }}
+        run: python3 tools/image/inventory.py "$IMAGE@$DIGEST" >inventory.spdx.json
+      - name: Where it comes from, signed by GitHub
+        uses: actions/attest-build-provenance@4d101475d8b20a2381f78447822ac1eab6504dd8 # v4.2.2
+        with:
+          subject-name: ${{ env.IMAGE }}
+          subject-digest: ${{ steps.image.outputs.digest }}
+          push-to-registry: true
+          # It would need one more right, and only fills a page of the organization.
+          create-storage-record: false
+      - name: Its inventory, signed by GitHub
+        uses: actions/attest@1e69f48acb82d1966a394da916b4c1698aa569d6 # v4.2.2
+        with:
+          subject-name: ${{ env.IMAGE }}
+          subject-digest: ${{ steps.image.outputs.digest }}
+          sbom-path: inventory.spdx.json
+          push-to-registry: true
+          create-storage-record: false
+      # Last: if anything before it fails, nobody has seen the image, and the workflow can start again.
+      - name: Its names
+        env:
+          DIGEST: ${{ steps.image.outputs.digest }}
+        run: python3 tools/image/build_image.py "$TAG" --name "$IMAGE@$DIGEST"
+      - name: Forget the registry
+        if: always()
+        run: docker logout ghcr.io
+
+  copy:
+    name: copy to Docker Hub
+    needs: publish
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    # The one job that has the key of Docker Hub. It builds nothing and runs nothing of the image: the digest stays the same.
+    permissions:
+      contents: read
+      packages: read
+    env:
+      GH_TOKEN: ${{ github.token }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: From the registry of GitHub
+        run: docker login ghcr.io --username "$GITHUB_ACTOR" --password-stdin <<<"$GH_TOKEN"
+      - name: To Docker Hub
+        env:
+          DOCKERHUB_TOKEN: ${{ secrets.DOCKERHUB_TOKEN }}
+        run: docker login --username bitcoin2050 --password-stdin <<<"$DOCKERHUB_TOKEN"
+      - name: The same image, with the same names
+        env:
+          DIGEST: ${{ needs.publish.outputs.digest }}
+        run: python3 tools/image/build_image.py "$TAG" --name "$IMAGE@$DIGEST" --at "$COPY"
+      - name: Forget both
+        if: always()
+        run: docker logout ghcr.io && docker logout

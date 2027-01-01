@@ -1,0 +1,23 @@
+# Copyright (c) 2026 Mounir R'Quiba. AGPL-3.0 or later, see LICENSE. https://bitcoin2050.org
+#
+# Only the pods with the label bitcoin2050-rpc: allowed reach the commands. The cluster must have a network that applies such
+# rules; the password is asked in any case.
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: bitcoin2050
+spec:
+  podSelector:
+    matchLabels:
+      app.kubernetes.io/name: bitcoin2050
+  policyTypes: [Ingress]
+  ingress:
+    - ports:
+        - port: peers
+    - ports:
+        - port: rpc
+      from:
+        - namespaceSelector: {}
+          podSelector:
+            matchLabels:
+              bitcoin2050-rpc: allowed

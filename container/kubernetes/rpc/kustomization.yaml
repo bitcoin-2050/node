@@ -1,0 +1,15 @@
+# Copyright (c) 2026 Mounir R'Quiba. AGPL-3.0 or later, see LICENSE. https://bitcoin2050.org
+#
+# The same node, that the programs of the cluster may call. It needs a secret, bitcoin2050-rpc, whose key rpcauth is the
+# line of a user, and there is none by default: the node does not start without it.
+apiVersion: kustomize.config.k8s.io/v1beta1
+kind: Kustomization
+namespace: bitcoin2050
+
+resources:
+  - ../node
+  - service.yaml
+  - network-policy.yaml
+
+patches:
+  - path: open-rpc.yaml

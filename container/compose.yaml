@@ -1,0 +1,33 @@
+# Copyright (c) 2026 Mounir R'Quiba. AGPL-3.0 or later, see LICENSE. https://bitcoin2050.org
+#
+# A node on the real network. `docker compose up --detach` starts it, `docker compose exec node bitcoin2050-cli -getinfo` says
+# where it is, `docker compose down` stops it and keeps its data.
+name: bitcoin2050
+
+services:
+  node:
+    image: ghcr.io/bitcoin-2050/bitcoin-node:1.0.0
+    restart: unless-stopped
+
+    # The options of the node, such as [-prune=5000, -dbcache=450]. `bitcoin2050d -help` lists them.
+    command: []
+
+    # Other nodes come in by this port. The commands have none: they are given inside the container.
+    ports:
+      - "8333:8333"
+
+    volumes:
+      - data:/home/bitcoin2050/.bitcoin-2050
+
+    # The node writes what it holds before it leaves. Docker would end it after ten seconds.
+    stop_grace_period: 10m
+
+    # It writes in its data and nowhere else, and needs no right over the system.
+    read_only: true
+    cap_drop: [ALL]
+    security_opt: ["no-new-privileges:true"]
+
+# The volume of the command that the guide gives for Docker alone: who comes from there finds the same node, and its wallets.
+volumes:
+  data:
+    name: bitcoin2050
