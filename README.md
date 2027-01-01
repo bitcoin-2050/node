@@ -1,5 +1,7 @@
 # Bitcoin 2050
 
+[![tests](https://github.com/bitcoin-2050/node/actions/workflows/tests.yml/badge.svg?branch=main)](https://github.com/bitcoin-2050/node/actions/workflows/tests.yml) [![release](https://img.shields.io/github/v/release/bitcoin-2050/node)](https://github.com/bitcoin-2050/node/releases/latest) [![license](https://img.shields.io/badge/license-AGPL--3.0--or--later-blue)](https://github.com/bitcoin-2050/node/blob/main/LICENSE)
+
 ![The Bitcoin 2050 node receives every block, checks it, refuses the false ones, and serves your wallet, your miners and your programs.](https://bitcoin2050.org/pictures/node/cover.svg)
 
 A Bitcoin node is a program that receives every block, checks it, and refuses the false ones: with your own, you ask nobody whether a payment is good. This one is written in Rust. It also keeps your wallet, gives work to miners and answers your programs.
