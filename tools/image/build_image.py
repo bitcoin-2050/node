@@ -13,6 +13,7 @@ is pushed is compared with the images that were tried, whose digests are in this
 """
 
 import argparse
+import contextlib
 import enum
 import hashlib
 import json
@@ -38,7 +39,7 @@ DIGEST_OUTPUT = "digest="
 # The kind of machine as images name it, and as our archives do.
 ARCHIVES = {"amd64": "linux-x86_64", "arm64": "linux-aarch64"}
 
-# A builder of its own, at one version, removed afterwards: what this machine has does not change what is built.
+# The name of the builder that makes the images, and the one version of every builder of these scripts.
 BUILDER = "bitcoin2050-image-builder"
 BUILDKIT = "moby/buildkit:v0.35.2@sha256:806a47f64ca083ba5729962932a9a5221cce2caf09948e20e671161835091f0c"
 
@@ -166,18 +167,25 @@ def for_every_machine(output):
     return ["--platform", platforms, "--provenance", "mode=max", *annotations, "--output", f"{output},rewrite-timestamp=true"]
 
 
+@contextlib.contextmanager
+def own_builder(name):
+    """A builder at the version of these scripts, removed afterwards: the Docker of a machine may be too old for the
+    Dockerfile, and does not change what is built."""
+    run(["docker", "buildx", "create", "--name", name, "--driver", "docker-container", "--driver-opt", f"image={BUILDKIT}"])
+    try:
+        yield
+    finally:
+        run(["docker", "buildx", "rm", name])
+
+
 def build(version, sums, destination, date):
     """Builds, and returns the digest of what was made. Every file of the image takes the `date` of the source, in seconds:
     the same release gives the same image, whoever builds it and whenever."""
     with tempfile.TemporaryDirectory(prefix="bitcoin2050-image-") as directory:
         metadata = pathlib.Path(directory) / "metadata.json"
         command = build_command(version, sums, [*destination, "--metadata-file", str(metadata)])
-        run(["docker", "buildx", "create", "--name", BUILDER, "--driver", "docker-container", "--driver-opt",
-             f"image={BUILDKIT}"])
-        try:
+        with own_builder(BUILDER):
             run(command, env={**os.environ, "SOURCE_DATE_EPOCH": date})
-        finally:
-            run(["docker", "buildx", "rm", BUILDER])
         return json.loads(metadata.read_text(encoding="utf-8"))["containerimage.digest"]
 
 

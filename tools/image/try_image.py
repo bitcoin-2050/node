@@ -25,7 +25,7 @@ import tempfile
 import time
 import urllib.request
 
-from build_image import ARCHIVES, DOCKERFILE, SUMS, Refused, archive_name, sums_written, version_of
+from build_image import ARCHIVES, DOCKERFILE, SUMS, Refused, archive_name, own_builder, sums_written, version_of
 
 RELEASES = "https://github.com/bitcoin-2050/node/releases/download"
 PROGRAMS_IN_THE_IMAGE = "/usr/local/bin"
@@ -33,6 +33,8 @@ PROGRAMS_IN_A_RELEASE = 7
 VERSION_LABEL = "org.opencontainers.image.version"
 DATA = "/home/bitcoin2050/.bitcoin-2050"
 RPC_PORT = 18443
+# Not the one that makes the images: both may be at work.
+TRIAL_BUILDER = "bitcoin2050-trial-builder"
 
 # Nobody is called, and nobody is told that this computer has a node.
 ALONE = ("-connect=0", "-listenonion=0", "-natpmp=0", "-advertise-address=0")
@@ -321,9 +323,10 @@ def tells_what_it_is(trial):
 
 
 def refuses_another_archive(trial):
-    built = docker("buildx", "build", "--target", f"release-{trial.machine}", "--build-arg", f"VERSION={trial.version}",
-                   "--build-arg", f"SHA256_{trial.machine.upper()}={'0' * 64}", "--output", "type=cacheonly",
-                   "--file", str(DOCKERFILE), str(DOCKERFILE.parent), may_fail=True)
+    with own_builder(TRIAL_BUILDER):
+        built = docker("buildx", "build", "--builder", TRIAL_BUILDER, "--target", f"release-{trial.machine}",
+                       "--build-arg", f"VERSION={trial.version}", "--build-arg", f"SHA256_{trial.machine.upper()}={'0' * 64}",
+                       "--output", "type=cacheonly", "--file", str(DOCKERFILE), str(DOCKERFILE.parent), may_fail=True)
     check("digest mismatch" in built, "BREAKING: an archive with another sum than the one expected ends the build", built[-400:])
 
 

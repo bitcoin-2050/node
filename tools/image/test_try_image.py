@@ -11,6 +11,7 @@ import unittest
 import urllib.error
 from unittest import mock
 
+import build_image
 import try_image
 
 PROGRAMS = {f"bitcoin2050-program-{number}": b"made from v1.0.0" for number in range(try_image.PROGRAMS_IN_A_RELEASE)}
@@ -44,9 +45,11 @@ class ReleaseOfAnImage(unittest.TestCase):
         self.release = {ARCHIVE: archive, try_image.SUMS: f"{hashlib.sha256(archive).hexdigest()}  {ARCHIVE}\n".encode()}
         self.in_the_image = sums_of(PROGRAMS)
         self.label = "1.0.0"
+        self.answer_to_a_build = "digest mismatch"
         self.commands = []
         self.start(mock.patch.object(try_image, "DOCKERFILE", dockerfile))
         self.start(mock.patch.object(try_image, "docker", self.docker))
+        self.start(mock.patch.object(build_image, "run", lambda command, **_: self.commands.append(tuple(command[1:]))))
         self.start(mock.patch.object(try_image, "files_in_the_image", lambda trial: self.in_the_image))
         self.start(mock.patch.object(try_image.urllib.request, "urlopen", self.download))
 
@@ -58,7 +61,7 @@ class ReleaseOfAnImage(unittest.TestCase):
         self.commands.append(words)
         if words[:2] == ("image", "inspect"):
             return self.label
-        return "digest mismatch" if "build" in words else ""
+        return self.answer_to_a_build if "build" in words else ""
 
     def download(self, address, **_):
         folder, _, name = address.rpartition("/")
@@ -112,6 +115,21 @@ class ReleaseOfAnImage(unittest.TestCase):
         self.assertEqual(code, 0, said)
         (build,) = [words for words in self.commands if "build" in words]
         self.assertIn("VERSION=1.0.0", build)
+
+    def test_derived_the_false_archive_goes_to_a_builder_of_the_version_that_makes_the_image(self):
+        """The Docker of the machines of GitHub did not know an option of the Dockerfile."""
+        self.tried("--tag", "v1.0.0", part="refuses_another_archive")
+        created, build, removed = [words for words in self.commands if words[0] == "buildx"]
+        self.assertEqual((created[1], created[-1]), ("create", f"image={build_image.BUILDKIT}"))
+        self.assertEqual(build[build.index("--builder") + 1], created[created.index("--name") + 1])
+        self.assertEqual(removed, ("buildx", "rm", try_image.TRIAL_BUILDER))
+
+    def test_breaking_a_build_that_fails_for_another_reason_is_seen_and_leaves_no_builder(self):
+        self.answer_to_a_build = "dockerfile parse error on line 15: unknown flag: --unpack"
+        code, said = self.tried("--tag", "v1.0.0", part="refuses_another_archive")
+        self.assertEqual(code, 1)
+        self.assertIn("unknown flag: --unpack", said)
+        self.assertIn(("buildx", "rm", try_image.TRIAL_BUILDER), self.commands)
 
 
 if __name__ == "__main__":
