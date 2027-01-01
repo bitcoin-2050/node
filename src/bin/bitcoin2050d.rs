@@ -717,7 +717,7 @@ fn fit_connections_to_file_descriptors(
             0
         },
     };
-    let soft_limit = raise_file_descriptor_limit(needs.total_with_coin_files());
+    let soft_limit = raise_file_descriptor_limit(needs.total_with_an_rpc_crowd());
     let left_for_sockets = needs.left_beside_coin_files(soft_limit);
     let available = counted_descriptors(left_for_sockets, SocketWaiting::of_this_system());
     check_rpc_clients(available, &needs).map_err(|refusal| refusal.to_string())?;

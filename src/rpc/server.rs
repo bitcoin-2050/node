@@ -32,9 +32,14 @@ use super::protocol::{
 };
 use super::raw_transaction::repeated_output_text;
 use super::table::MethodTable;
+use super::waiting_room::{
+    Asking, Attendant, Heard, MAX_BODY_BYTES_BEFORE_A_PASSWORD, MOST_WAITING, Visitor, WaitingRoom,
+    most_waiting_within,
+};
 use crate::accept_failures::{ACCEPT_FAILURE_PAUSE, AcceptFailures};
 use crate::clock::Instant;
 use crate::connection_threads::{ConnectionThread, start_thread};
+use crate::file_descriptors::current_file_descriptor_limit;
 use crate::logging::LogCategory;
 use crate::rest;
 use crate::tools::univalue::JsonValue;
@@ -48,14 +53,25 @@ pub const DEFAULT_SILENCE_LIMIT: SilenceLimit = SilenceLimit::After(Duration::fr
 /// Connections served at once ([`super::places`]), unless the operator says otherwise. The single I/O thread has no such bound; the
 /// node's thread per connection does, so that a flood of connections cannot exhaust threads.
 pub const DEFAULT_CONNECTION_COUNT: usize = 16;
-/// The threads of connections beside those served: of the newcomers that wait for a place, and of those just closed for one.
+/// The threads of connections beside those served: of the newcomers that did not speak yet or wait for a place, and of those that close.
 const THREADS_WITHOUT_A_PLACE: usize = 128;
-/// How long a new client waits for one of them to end, when there is no more: a connection that is over takes a second at most to close.
+/// The threads more for those who asked for something whole from the waiting room: a flood of newcomers does not take theirs.
+const THREADS_OF_THE_HEARD: usize = 32;
+/// The connections open at most beside those served, each with an open file of its own.
+pub const MOST_CONNECTIONS_WITHOUT_A_PLACE: usize =
+    THREADS_WITHOUT_A_PLACE + THREADS_OF_THE_HEARD + MOST_WAITING;
+/// The callers that the system keeps until the server takes them, or as many as it allows: its own bound on Linux.
+const CALLERS_AT_THE_DOOR: i32 = 4_096;
+/// How often a new client, when there is no more thread, looks whether the server stops: one ends before long otherwise, and he waits for it.
 const WAIT_FOR_A_THREAD: Duration = Duration::from_secs(2);
+/// How long a client has a thread to finish asking while others are many. Most ask right behind their connection, and their answer waits for nobody.
+const TIME_TO_ASK: Duration = Duration::from_millis(100);
+/// How often a client that has a thread longer, since others are few, looks whether they are still few.
+const LOOK_AT_THE_CROWD: Duration = Duration::from_millis(250);
+/// How long a client waits without a word in a crowd where clients may be silent for ever.
+const LONGEST_SILENCE_IN_A_CROWD: Duration = Duration::from_secs(30);
 /// The pause before answering a wrong password.
 const WRONG_PASSWORD_PAUSE: Duration = Duration::from_millis(250);
-/// What is read of a body before the password is asked for: more than any call by hand takes.
-const MAX_BODY_BYTES_BEFORE_A_PASSWORD: usize = 64 * 1024;
 const AUTHENTICATE_CHALLENGE: &str = "Basic realm=\"jsonrpc\"";
 /// Bytes read from a socket at once.
 const READ_CHUNK_BYTES: usize = 64 * 1024;
@@ -99,6 +115,11 @@ impl SilenceLimit {
             SilenceLimit::After(duration) => Some(duration),
             SilenceLimit::Never => None,
         }
+    }
+
+    /// The same where clients wait for the places of others.
+    fn in_a_crowd(self) -> Duration {
+        self.of_a_socket().unwrap_or(LONGEST_SILENCE_IN_A_CROWD)
     }
 }
 
@@ -146,11 +167,25 @@ struct Shared {
     /// Told when one of them ends.
     thread_ended: (Mutex<()>, Condvar),
     places: ConnectionPlaces,
+    /// Where those wait who have not finished asking, when they are many.
+    waiting_room: WaitingRoom,
     guesses: Guesses,
     /// The failed accepts, counted and logged ([`crate::accept_failures`]).
     accept_failures: AcceptFailures,
     /// The clients let in (`-rpcallowip`).
     allow_list: AllowList,
+}
+
+impl Shared {
+    /// The connections served at once.
+    fn place_count(&self) -> usize {
+        self.settings.connection_count.max(1)
+    }
+
+    /// Whether the connections have more threads than places: those who have not finished asking then give theirs back.
+    fn is_crowded(&self) -> bool {
+        self.connection_threads.load(Ordering::Acquire) > self.place_count()
+    }
 }
 
 /// A request waiting for a worker, and where its reply goes.
@@ -347,6 +382,10 @@ impl BoundRpc {
             settings,
             allow_list,
         } = self;
+        let (waiting_room, attendant) = WaitingRoom::open(
+            most_waiting_within(current_file_descriptor_limit()),
+            settings.silence_limit.in_a_crowd(),
+        );
         let shared = Arc::new(Shared {
             context,
             credentials,
@@ -362,11 +401,16 @@ impl BoundRpc {
             connection_threads: AtomicUsize::new(0),
             thread_ended: (Mutex::new(()), Condvar::new()),
             places: ConnectionPlaces::new(settings.connection_count.max(1)),
+            waiting_room,
             guesses: Guesses::slowed_by(WRONG_PASSWORD_PAUSE),
             accept_failures: AcceptFailures::new(RPC_LISTENER_NAME),
             allow_list,
         });
         let mut threads = Vec::with_capacity(settings.worker_threads.saturating_add(1));
+        let room_shared = Arc::clone(&shared);
+        threads.push(thread::spawn(move || {
+            listen_to_those_who_wait(attendant, &room_shared);
+        }));
         for _ in 0..settings.worker_threads.max(1) {
             let worker_shared = Arc::clone(&shared);
             threads.push(thread::spawn(move || run_worker(&worker_shared)));
@@ -389,6 +433,17 @@ impl BoundRpc {
             threads,
             accept_threads,
         }
+    }
+}
+
+/// Has the system keep more callers waiting at the door than the standard library asks for. One who finds no room there calls again a second later, then
+/// three: a burst of strangers would make the owner wait for that long.
+fn lengthen_the_queue_of(listener: &TcpListener) {
+    if let Err(refusal) = rustix::net::listen(listener, CALLERS_AT_THE_DOOR) {
+        crate::log_debug!(
+            LogCategory::Http,
+            "the queue of {RPC_LISTENER_NAME} keeps its usual length: {refusal}"
+        );
     }
 }
 
@@ -420,7 +475,10 @@ impl RpcServer {
         let mut last_failure = None;
         for address in &rules.addresses {
             match TcpListener::bind(address) {
-                Ok(listener) => listeners.push(listener),
+                Ok(listener) => {
+                    lengthen_the_queue_of(&listener);
+                    listeners.push(listener);
+                }
                 Err(failure) => {
                     crate::log_warning!(
                         "Binding RPC on address {} port {} failed.",
@@ -475,6 +533,7 @@ impl RpcServer {
         self.shared.is_stopping.store(true, Ordering::Release);
         self.shared.context.chain.announce_shutdown();
         self.shared.queue.changed.notify_all();
+        self.shared.waiting_room.close();
         for handle in self.threads {
             // A worker that panicked has nothing left to finish.
             handle.join().ok();
@@ -492,34 +551,76 @@ impl RpcServer {
 }
 
 /// A thread counted among those of the connections until it ends, even on a panic: it answers requests itself.
-struct RunningConnection(Arc<Shared>);
+struct RunningConnection {
+    shared: Arc<Shared>,
+    is_counted: bool,
+}
 
 impl RunningConnection {
     /// Counts one more. When there are as many as may be, waits for one to end: a client who is closed unread may be the owner, and those who come after
     /// him wait in the queue of the system meanwhile. `None` when none ended in time.
     fn counted(shared: &Arc<Shared>) -> Option<RunningConnection> {
+        let most_threads = shared.place_count().saturating_add(THREADS_WITHOUT_A_PLACE);
+        RunningConnection::counted_within(shared, most_threads, WAIT_FOR_A_THREAD)
+    }
+
+    /// Counts one more for a client that has asked for something whole, if there is one at once.
+    fn counted_for_the_heard(shared: &Arc<Shared>) -> Option<RunningConnection> {
+        let most_threads = shared
+            .place_count()
+            .saturating_add(THREADS_WITHOUT_A_PLACE)
+            .saturating_add(THREADS_OF_THE_HEARD);
+        RunningConnection::counted_within(shared, most_threads, Duration::ZERO)
+    }
+
+    fn counted_within(
+        shared: &Arc<Shared>,
+        most_threads: usize,
+        patience: Duration,
+    ) -> Option<RunningConnection> {
         let (lock, thread_ended) = &shared.thread_ended;
-        let served = shared.settings.connection_count;
-        let most_threads = served.saturating_add(THREADS_WITHOUT_A_PLACE);
         let is_full =
             |(): &mut ()| shared.connection_threads.load(Ordering::Acquire) >= most_threads;
         let alone = lock.lock().unwrap_or_else(PoisonError::into_inner);
         let (_alone, waited) = thread_ended
-            .wait_timeout_while(alone, WAIT_FOR_A_THREAD, is_full)
+            .wait_timeout_while(alone, patience, is_full)
             .unwrap_or_else(PoisonError::into_inner);
         if waited.timed_out() {
             return None;
         }
         shared.connection_threads.fetch_add(1, Ordering::AcqRel);
-        Some(RunningConnection(Arc::clone(shared)))
+        Some(RunningConnection {
+            shared: Arc::clone(shared),
+            is_counted: true,
+        })
+    }
+
+    /// Counts it out while there are more threads than places, one at a time so that as many stay as there are places. Given back otherwise.
+    fn end_in_a_crowd(mut self) -> Result<Arc<Shared>, RunningConnection> {
+        let shared = Arc::clone(&self.shared);
+        let (lock, thread_ended) = &shared.thread_ended;
+        let alone = lock.lock().unwrap_or_else(PoisonError::into_inner);
+        if !shared.is_crowded() {
+            return Err(self);
+        }
+        shared.connection_threads.fetch_sub(1, Ordering::AcqRel);
+        self.is_counted = false;
+        drop(alone);
+        thread_ended.notify_one();
+        Ok(shared)
     }
 }
 
 impl Drop for RunningConnection {
     fn drop(&mut self) {
-        let (lock, thread_ended) = &self.0.thread_ended;
+        if !self.is_counted {
+            return;
+        }
+        let (lock, thread_ended) = &self.shared.thread_ended;
         let _alone = lock.lock().unwrap_or_else(PoisonError::into_inner);
-        self.0.connection_threads.fetch_sub(1, Ordering::AcqRel);
+        self.shared
+            .connection_threads
+            .fetch_sub(1, Ordering::AcqRel);
         thread_ended.notify_one();
     }
 }
@@ -552,22 +653,44 @@ fn accept_connections(listener: &TcpListener, shared: &Arc<Shared>) {
                 continue;
             }
         };
-        let Some(running) = RunningConnection::counted(shared) else {
-            drop(stream);
-            continue;
-        };
-        if shared.is_stopping.load(Ordering::Acquire) {
+        let Some(running) = thread_for_a_newcomer(shared) else {
             return;
-        }
-        let spawned = start_thread(ConnectionThread::RpcClient, move || {
-            serve_connection(&stream, &running.0);
-        });
-        if let Err(spawn_error) = spawned {
-            // The system gave no thread: the connection is closed with its closure, and its place
-            // given back, rather than the accept loop dying on a panic.
-            crate::log_warning!("{RPC_LISTENER_NAME}: no thread for a connection: {spawn_error}");
+        };
+        serve_on_a_thread(Box::new(Visitor::just_came(stream)), running);
+    }
+}
+
+/// A thread for who just came, once there is one; `None` at the stop.
+fn thread_for_a_newcomer(shared: &Arc<Shared>) -> Option<RunningConnection> {
+    while !shared.is_stopping.load(Ordering::Acquire) {
+        let running = RunningConnection::counted(shared);
+        if running.is_some() {
+            return running;
         }
     }
+    None
+}
+
+fn serve_on_a_thread(visitor: Box<Visitor>, running: RunningConnection) {
+    let spawned = start_thread(ConnectionThread::RpcClient, move || {
+        serve_connection(*visitor, running);
+    });
+    if let Err(spawn_error) = spawned {
+        // The system gave no thread: the connection is closed with its closure, and its place
+        // given back, rather than the thread of the others dying on a panic.
+        crate::log_warning!("{RPC_LISTENER_NAME}: no thread for a connection: {spawn_error}");
+    }
+}
+
+/// Gives a thread again to whoever, in the waiting room, has asked for something whole.
+fn listen_to_those_who_wait(attendant: Attendant, shared: &Arc<Shared>) {
+    attendant.listen(|visitor| {
+        let Some(running) = RunningConnection::counted_for_the_heard(shared) else {
+            return Err(visitor);
+        };
+        serve_on_a_thread(visitor, running);
+        Ok(())
+    });
 }
 
 fn run_worker(shared: &Shared) {
@@ -612,73 +735,142 @@ fn answer_in_a_place(shared: &Shared, request: HttpRequest) -> HttpReply {
     }
 }
 
-/// Answers one client, then leaves it the time to read its last answer: a request is refused before
-/// its end is read, and closed at once, the connection would be cut under a client still sending.
-fn serve_connection(stream: &TcpStream, shared: &Shared) {
-    let patience = shared.settings.silence_limit.of_a_socket();
-    let place = match shared.places.enter_in_turn(stream, patience) {
-        Ok(Some(place)) => place,
-        Ok(None) => return,
-        Err(refusal) => {
-            crate::log_debug!(
-                LogCategory::Http,
-                "the connection of an RPC client is closed, its socket has no second handle: {refusal}"
-            );
-            return;
-        }
-    };
-    answer_requests(stream, shared, &place);
-    // The client may have closed first.
-    close_once_read(stream).ok();
+/// What becomes of a connection once its client was listened to, or answered.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum NextStep {
+    /// The client asked for something.
+    Answer,
+    /// The client may ask for more, and has no place.
+    Listen,
+    /// Others need the thread of a client that has not finished asking.
+    LeaveTheThread,
+    Close,
 }
 
-/// Reads requests from one connection and writes their replies, until the client closes, a reply
-/// closes, a request is malformed, or the connection idles.
-fn answer_requests(stream: &TcpStream, shared: &Shared, place: &ConnectionPlace<'_>) {
-    let silence_limit = shared.settings.silence_limit;
-    if let Err(refusal) = write_within(stream, silence_limit) {
+/// Answers one client, then leaves it the time to read its last answer: a request is refused before
+/// its end is read, and closed at once, the connection would be cut under a client still sending.
+///
+/// It takes a place only once it asked for something: one that says nothing yet keeps nobody waiting.
+fn serve_connection(mut visitor: Visitor, mut running: RunningConnection) {
+    let silence_limit = running.shared.settings.silence_limit;
+    if let Err(refusal) = write_within(&visitor.stream, silence_limit) {
         crate::log_debug!(
             LogCategory::Http,
             "the connection of an RPC client is closed, its socket cannot be set: {refusal}"
         );
         return;
     }
-    let mut client = ClientInPlace {
-        reader: TimedReader::new(stream),
-        silence_limit,
-        place,
-    };
-    let mut parser = RequestParser::new();
     let mut chunk = vec![0_u8; READ_CHUNK_BYTES];
+    let mut next_step = NextStep::Listen;
     loop {
-        let next = match parser.next_request() {
-            Ok(Some(request)) => request,
-            Ok(None) => match client.read_more(&mut parser, &mut chunk) {
-                Ok(Some(request)) => request,
-                Ok(None) => {
-                    if !place.wake() || refuses_the_body_to_come(stream, &parser, shared, place) {
-                        return;
-                    }
-                    continue;
-                }
-                Err(ReadOutcome::Closed) => return,
-                Err(ReadOutcome::Malformed(error)) => {
-                    write_parse_failure(stream, &parser, &error);
+        next_step = match next_step {
+            NextStep::Listen => listen_to(&mut visitor, &running.shared, &mut chunk),
+            NextStep::Answer => answer_in_turn(&mut visitor, &running.shared, &mut chunk),
+            NextStep::LeaveTheThread => match running.end_in_a_crowd() {
+                Ok(shared) => {
+                    shared.waiting_room.let_in(visitor);
                     return;
                 }
+                Err(still_running) => {
+                    running = still_running;
+                    NextStep::Listen
+                }
             },
-            Err(error) => {
-                write_parse_failure(stream, &parser, &error);
-                return;
-            }
+            NextStep::Close => break,
         };
-        // The last request read is the one answered: what it was given is not kept here. The bytes alone: a vector that is wiped is emptied too, and reads
-        // nothing more.
-        chunk.as_mut_slice().zeroize();
-        if !place.wake() || !answer_one(stream, shared, place, next) {
-            return;
+    }
+    // The client may have closed first.
+    close_once_read(&visitor.stream).ok();
+}
+
+/// Listens to a client without a place until it has asked for something, or others need its thread.
+fn listen_to(visitor: &mut Visitor, shared: &Shared, chunk: &mut [u8]) -> NextStep {
+    let began_at = Instant::now();
+    let longest_silence = shared.settings.silence_limit.of_a_socket();
+    let mut reader = TimedReader::new(&visitor.stream);
+    while visitor.asking.is_unfinished() {
+        let time_to_ask = TIME_TO_ASK.saturating_sub(began_at.elapsed());
+        if time_to_ask.is_zero() && shared.is_crowded() {
+            return NextStep::LeaveTheThread;
         }
-        place.rest();
+        let next_look = if time_to_ask.is_zero() {
+            LOOK_AT_THE_CROWD
+        } else {
+            time_to_ask
+        };
+        match reader.read_within(chunk, next_look) {
+            Ok(0) => return NextStep::Close,
+            Ok(read_bytes) => visitor.asking.take_in(chunk, read_bytes),
+            Err(error) if error.kind() == std::io::ErrorKind::TimedOut => {}
+            Err(_gone) => return NextStep::Close,
+        }
+        if longest_silence.is_some_and(|longest| visitor.asking.silence() >= longest) {
+            return NextStep::Close;
+        }
+    }
+    NextStep::Answer
+}
+
+/// Answers what the client asked, once it has a place.
+fn answer_in_turn(visitor: &mut Visitor, shared: &Shared, chunk: &mut [u8]) -> NextStep {
+    let patience = shared.settings.silence_limit.of_a_socket();
+    let place = match shared.places.enter_in_turn(&visitor.stream, patience) {
+        Ok(Some(place)) => place,
+        Ok(None) => return NextStep::Close,
+        Err(refusal) => {
+            crate::log_debug!(
+                LogCategory::Http,
+                "the connection of an RPC client is closed, its socket has no second handle: {refusal}"
+            );
+            return NextStep::Close;
+        }
+    };
+    answer_requests(&visitor.stream, &mut visitor.asking, shared, &place, chunk)
+}
+
+/// Writes the replies to the requests of one connection, and reads the next ones of a known user, until the client closes, a reply
+/// closes, a request is malformed, or the connection idles. Whoever gave no password leaves its place after its answers.
+fn answer_requests(
+    stream: &TcpStream,
+    asking: &mut Asking,
+    shared: &Shared,
+    place: &ConnectionPlace<'_>,
+    chunk: &mut [u8],
+) -> NextStep {
+    let mut client = ClientInPlace {
+        reader: TimedReader::new(stream),
+        silence_limit: shared.settings.silence_limit,
+        place,
+    };
+    loop {
+        match asking.take_heard() {
+            Heard::Whole(request) => {
+                if !place.wake() || !answer_one(stream, shared, place, request) {
+                    return NextStep::Close;
+                }
+                place.rest();
+            }
+            Heard::LongBody => {
+                if !place.wake() || refuses_the_body_to_come(stream, &asking.parser, shared, place)
+                {
+                    return NextStep::Close;
+                }
+            }
+            Heard::Malformed(error) => {
+                write_parse_failure(stream, &asking.parser, &error);
+                return NextStep::Close;
+            }
+            Heard::Unfinished if place.is_of_a_stranger() => return NextStep::Listen,
+            Heard::Unfinished => {
+                let Ok(read_bytes) = client.read_more(chunk) else {
+                    return NextStep::Close;
+                };
+                asking.take_in(chunk, read_bytes);
+                if asking.is_unfinished() && !place.wake() {
+                    return NextStep::Close;
+                }
+            }
+        }
     }
 }
 
@@ -689,11 +881,6 @@ fn write_within(stream: &TcpStream, limit: SilenceLimit) -> std::io::Result<()> 
     stream.set_write_timeout(limit.of_a_socket())
 }
 
-enum ReadOutcome {
-    Closed,
-    Malformed(HttpParseError),
-}
-
 /// The connection of a client, read as long as its place is its own.
 struct ClientInPlace<'connection> {
     reader: TimedReader<&'connection TcpStream>,
@@ -702,24 +889,22 @@ struct ClientInPlace<'connection> {
 }
 
 impl ClientInPlace<'_> {
-    /// Waits for what comes next. Whoever takes the place closes the connection from another thread, and Windows does not tell the one that reads: it looks by
+    /// Waits for what comes next, and tells how many bytes of `chunk` it is. Whoever takes the place closes the connection from another thread, and Windows does not tell the one that reads: it looks by
     /// itself. Left there until the client had been silent for too long, the threads of strangers would be all that the server has, and the owner would wait.
-    fn read_more(
-        &mut self,
-        parser: &mut RequestParser,
-        chunk: &mut [u8],
-    ) -> Result<Option<HttpRequest>, ReadOutcome> {
+    ///
+    /// # Errors
+    ///
+    /// The client left, lost its place, or was silent for too long.
+    fn read_more(&mut self, chunk: &mut [u8]) -> std::io::Result<usize> {
         let longest_silence = self.silence_limit.of_a_socket().unwrap_or(Duration::MAX);
         let is_left = || !self.place.is_held();
-        let read = self
+        let read_bytes = self
             .reader
-            .read_unless_left(chunk, longest_silence, is_left);
-        let read_bytes = match read {
-            Ok(0) | Err(_) => return Err(ReadOutcome::Closed),
-            Ok(read_bytes) => read_bytes,
-        };
-        let received = chunk.get(..read_bytes).unwrap_or_default();
-        parser.push_bytes(received).map_err(ReadOutcome::Malformed)
+            .read_unless_left(chunk, longest_silence, is_left)?;
+        if read_bytes == 0 {
+            return Err(std::io::ErrorKind::UnexpectedEof.into());
+        }
+        Ok(read_bytes)
     }
 }
 
@@ -1498,6 +1683,66 @@ mod tests {
 
         assert_eq!(threads(), DEFAULT_CONNECTION_COUNT);
         drop(strangers);
+        server.stop();
+    }
+
+    /// A flood of strangers who say nothing: no more connections than the server may hold, and no more threads than places once they had the time to ask.
+    #[test]
+    fn derived_a_silent_crowd_holds_a_bounded_number_of_connections() {
+        const ONE_LOOK: Duration = Duration::from_millis(1);
+        crate::test_open_files::make_room_for_many_files();
+        let server = started_server();
+        let most_waiting = most_waiting_within(current_file_descriptor_limit());
+        let most_silent = DEFAULT_CONNECTION_COUNT + most_waiting;
+        let mut strangers: Vec<_> = (0..most_silent + THREADS_WITHOUT_A_PLACE)
+            .map(|_| TcpStream::connect(server.local_address()).unwrap())
+            .collect();
+        for stranger in &strangers {
+            stranger.set_read_timeout(Some(ONE_LOOK)).unwrap();
+        }
+
+        let deadline = Instant::now() + STOP_WAIT;
+        let threads = || server.shared.connection_threads.load(Ordering::Acquire);
+        let mut are_open = strangers.len();
+        while (threads() > DEFAULT_CONNECTION_COUNT || are_open > most_silent)
+            && Instant::now() < deadline
+        {
+            strangers.retain_mut(|stranger| !matches!(stranger.read(&mut [0]), Ok(0)));
+            are_open = strangers.len();
+        }
+
+        assert_eq!(
+            (threads(), are_open),
+            (DEFAULT_CONNECTION_COUNT, most_silent)
+        );
+        server.stop();
+    }
+
+    /// More callers at once than the standard library has the system keep: each is at the door at once, before the server takes any, and answered then.
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn derived_a_burst_of_callers_finds_room_at_the_door() {
+        const CALLERS: usize = 300;
+        /// Less than the second after which one who found no room calls again.
+        const AT_ONCE: Duration = Duration::from_millis(500);
+        crate::test_open_files::make_room_for_many_files();
+        let settings = ServerSettings::with_port(0, RestInterface::Disabled);
+        let bound = RpcServer::bind(settings).unwrap();
+        let address = bound.local_address();
+
+        let callers: Vec<_> = (0..CALLERS)
+            .map(|_| TcpStream::connect_timeout(&address, AT_ONCE).unwrap())
+            .collect();
+
+        let server = bound.start(credentials(), Arc::new(RpcContext::for_tests()));
+        let body = r#"{"method":"uptime"}"#;
+        let call = format!("{}{body}", call_head("pass", body.len()));
+        let mut last = callers.last().unwrap();
+        last.set_read_timeout(Some(STOP_WAIT)).unwrap();
+        last.write_all(call.as_bytes()).unwrap();
+        let mut answer = [0_u8; 12];
+        last.read_exact(&mut answer).unwrap();
+        assert_eq!(&answer, b"HTTP/1.1 200");
         server.stop();
     }
 

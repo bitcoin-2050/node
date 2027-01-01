@@ -34,6 +34,7 @@ pub(crate) mod shared_params;
 pub(crate) mod strict_object;
 pub mod table;
 pub mod transaction_json;
+mod waiting_room;
 
 #[cfg(test)]
 mod reading_tests;

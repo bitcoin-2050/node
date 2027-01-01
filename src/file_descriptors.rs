@@ -2,6 +2,8 @@
 
 use std::fmt;
 
+use crate::rpc::server::MOST_CONNECTIONS_WITHOUT_A_PLACE;
+
 /// The open files the node keeps for itself: its data, its log and its state.
 pub const MIN_FILE_DESCRIPTORS: u64 = 151;
 /// The files of the coins: one for each 64 MiB of them, for the tip and for the history behind a
@@ -69,10 +71,23 @@ impl DescriptorNeeds {
             .saturating_add(u64::from(self.max_connections))
     }
 
-    /// What the node asks the system for.
+    /// The same with the files of the coins.
     #[must_use]
     pub fn total_with_coin_files(&self) -> u64 {
         self.total().saturating_add(COIN_FILES)
+    }
+
+    /// What the node asks the system for while it serves the RPC: also the sockets of the clients that wait for a place, and the second handle of each
+    /// one that has a place. A crowd of them then takes no file of the coins.
+    #[must_use]
+    pub fn total_with_an_rpc_crowd(&self) -> u64 {
+        let crowd = match self.rpc_server {
+            RpcServer::Off => 0,
+            RpcServer::Serving => u64::try_from(MOST_CONNECTIONS_WITHOUT_A_PLACE)
+                .unwrap_or(u64::MAX)
+                .saturating_add(self.rpc_client_count),
+        };
+        self.total_with_coin_files().saturating_add(crowd)
     }
 
     /// What `soft_limit` leaves beside the files of the coins (`None`: unlimited). Where it is small,
@@ -310,6 +325,7 @@ pub fn advice_on(_failure: &str) -> Option<String> {
 
 #[cfg(test)]
 mod tests {
+    use super::MOST_CONNECTIONS_WITHOUT_A_PLACE;
     use super::{
         ConnectionsAllowed, DEFAULT_MAX_HTTP_CONNECTIONS, DescriptorNeeds, MAX_COUNTED_DESCRIPTORS,
         NotEnoughDescriptors, RpcServer, SELECT_FD_SETSIZE, SocketWaiting, TooManyRpcClients,
@@ -418,6 +434,20 @@ mod tests {
         ] {
             assert_eq!(needs.left_beside_coin_files(soft_limit), left);
         }
+    }
+
+    /// A crowd of RPC clients is asked for on top of everything else, and only while the RPC is served; what is left for the other nodes does not change.
+    #[test]
+    fn derived_the_rpc_crowd_is_asked_for_beside_the_files_of_the_coins() {
+        let served = needs(125, RpcServer::Serving);
+        let crowd = u64::try_from(MOST_CONNECTIONS_WITHOUT_A_PLACE).unwrap();
+        let off = needs(125, RpcServer::Off);
+
+        assert_eq!(
+            served.total_with_an_rpc_crowd(),
+            903 + crowd + DEFAULT_MAX_HTTP_CONNECTIONS
+        );
+        assert_eq!(off.total_with_an_rpc_crowd(), off.total_with_coin_files());
     }
 
     /// Raising toward what is already allowed changes nothing, and a raised limit is never below

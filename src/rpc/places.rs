@@ -1,9 +1,11 @@
 //! The connections served at once: a bounded number of places, one thread each.
 //!
-//! Whoever has not given a password keeps his place as long as nobody else needs it. When every place is taken, the oldest of these is
-//! closed for the newcomer: otherwise a hundred connections that send a byte now and then would keep everybody else out.
+//! Nobody has a place before he asked for something whole: those who do not speak yet wait elsewhere ([`super::waiting_room`]) and keep nobody out.
 //!
-//! He may be the owner, whose call is on its way or not read yet, and others may come by thousands: he is sure of his place for a moment, unless he has
+//! Whoever has not given a password keeps his place as long as nobody else needs it. When every place is taken, the oldest of these is
+//! closed for the newcomer: otherwise a hundred connections that give wrong passwords would keep everybody else out.
+//!
+//! He may be the owner, whose password is not looked at yet, and others may come by thousands: he is sure of his place for a moment, unless he has
 //! given a wrong password.
 //!
 //! Whoever gave the password keeps his place while a call of his is read or answered, and for half a minute after it: a program that asked for something so
@@ -18,7 +20,7 @@ use std::time::Duration;
 
 use crate::clock::Instant;
 
-/// A stranger is sure of his place for this long: his call comes right behind his connection, and his thread may wait for a processor.
+/// A stranger is sure of his place for this long: what he asked is there, and his thread may wait for a processor.
 const TIME_TO_BE_READ: Duration = Duration::from_millis(100);
 /// A known user who has been silent leaves his place before a stranger who came since this long: some programs open many connections, then speak.
 const TIME_TO_SPEAK: Duration = Duration::from_secs(1);
