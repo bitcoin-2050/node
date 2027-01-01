@@ -24,7 +24,7 @@ pub enum AcceptWake {
 /// The owner's end: dropping it wakes the thread, for good.
 #[derive(Debug)]
 pub struct AcceptStop {
-    /// Held for its drop: the other end then reads the end of the stream, or what [`AcceptStop::drop`] says.
+    /// Held for its drop: the other end then reads the end of the stream, or what its `drop` sends.
     #[cfg_attr(unix, expect(dead_code, reason = "held for its drop"))]
     end: WakingEnd,
 }

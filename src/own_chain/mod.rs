@@ -1,4 +1,4 @@
-//! A chain of one's own, described by a file ([`file`]) that every one of its nodes has: its first block, the rules that
+//! A chain of one's own, described by a file ([`mod@file`]) that every one of its nodes has: its first block, the rules that
 //! judge the others, its ports and its addresses. The file can name no chain that exists already, nor pass for one
 //! ([`likeness`]).
 

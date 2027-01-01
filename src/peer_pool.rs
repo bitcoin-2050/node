@@ -926,11 +926,11 @@ pub enum InitialDownloadState {
     Left,
 }
 
-/// How long a peer has to take one write ([`WRITTEN_AT_ONCE_BYTES`]) of what was queued for it when the node's session ends, and
-/// then to close.
+/// How long a peer has to take one write ([`crate::peer::WRITTEN_AT_ONCE_BYTES`]) of what was queued for it when the
+/// node's session ends, and then to close.
 const LAST_MESSAGES_PATIENCE: Duration = Duration::from_secs(1);
 /// How long the peers have, all together: at the slowest pace that is waited for, 256 KiB a second, a send buffer
-/// ([`MAX_SEND_BUFFER_BYTES`]) is taken in less than four seconds.
+/// ([`crate::flow_control::MAX_SEND_BUFFER_BYTES`]) is taken in less than four seconds.
 const LAST_MESSAGES_LIMIT: Duration = Duration::from_secs(4);
 
 /// What helps the pool and comes from no peer.
