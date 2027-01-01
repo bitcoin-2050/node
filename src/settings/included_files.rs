@@ -81,7 +81,7 @@ pub(super) fn include_files(
         if path.is_dir() {
             return Err(SettingsError::Include(IncludeRefusal::Directory { path }));
         }
-        let text = held_files::read_to_string(&path).map_err(|_error| {
+        let text = held_files::read(&path).map_err(|_error| {
             SettingsError::Include(IncludeRefusal::Unreadable { file: file.clone() })
         })?;
         let included = parse_config(&text)?;

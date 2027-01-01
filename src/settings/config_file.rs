@@ -3,6 +3,7 @@
 
 use super::SettingsError;
 use super::argument_lines::without_its_secret;
+use super::registry::find_option;
 
 /// Bytes the node trims around names and values (`" \t\r\n"`).
 const TRIMMED: &[char] = &[' ', '\t', '\r', '\n'];
@@ -24,16 +25,24 @@ pub struct ConfigEntry {
     pub line: usize,
 }
 
-/// The entries of a configuration file's `text`, in order.
+/// The lines of a file's `text`, in any encoding: what is not UTF-8 reads as U+FFFD.
+pub(super) fn lines_of(text: &[u8]) -> Vec<String> {
+    let whole = String::from_utf8_lossy(text);
+    whole.lines().map(str::to_owned).collect()
+}
+
+/// The entries of a configuration file's `text`, in order. A comment, and what the node does not read, may be in any encoding.
 ///
 /// # Errors
 ///
-/// [`SettingsError::ConfigLine`]: a line with a leading `-`, without `=`, or a password cut by a
-/// comment; with the reason.
-pub fn parse_config(text: &str) -> Result<Vec<ConfigEntry>, SettingsError> {
+/// [`SettingsError::ConfigLine`]: a line with a leading `-`, without `=`, a password cut by a
+/// comment, or an option whose value is not UTF-8; with the reason.
+pub fn parse_config(text: impl AsRef<[u8]>) -> Result<Vec<ConfigEntry>, SettingsError> {
+    let text = text.as_ref();
     let mut entries = Vec::new();
     let mut section: Option<String> = None;
-    for (index, raw_line) in text.lines().enumerate() {
+    let bytes_of_lines = text.split(|byte| *byte == b'\n');
+    for (index, (raw_line, line_bytes)) in lines_of(text).iter().zip(bytes_of_lines).enumerate() {
         let line = index.saturating_add(1);
         let (content, has_comment) = content_of(raw_line);
         if content.is_empty() {
@@ -44,9 +53,31 @@ pub fn parse_config(text: &str) -> Result<Vec<ConfigEntry>, SettingsError> {
             continue;
         }
         let entry = parse_entry(content, line, has_comment, section.as_deref())?;
+        if is_read_by_the_node(&entry.name) && !is_utf8_before_a_comment(line_bytes) {
+            return Err(SettingsError::ConfigLine {
+                line,
+                reason: format!(
+                    "parse error on line {line}: the value of {} is not written in UTF-8. Save the file in UTF-8, or write this value with plain letters",
+                    entry.name
+                ),
+            });
+        }
         entries.push(entry);
     }
     Ok(entries)
+}
+
+/// Whether `name`, negated or not, is an option: a value that is not UTF-8 would be another one, a wrong password or the folder of somebody else.
+fn is_read_by_the_node(name: &str) -> bool {
+    let negated = name.strip_prefix("no").and_then(find_option);
+    find_option(name).or(negated).is_some()
+}
+
+fn is_utf8_before_a_comment(line: &[u8]) -> bool {
+    let mut parts = line.split(|byte| char::from(*byte) == COMMENT_START);
+    parts
+        .next()
+        .is_none_or(|content| std::str::from_utf8(content).is_ok())
 }
 
 /// What a line says, and whether a comment comes after it.

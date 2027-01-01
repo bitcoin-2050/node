@@ -646,7 +646,7 @@ fn read_config_file(
     }
     let given_file = command_line_value(given, "conf").filter(|file| !file.is_empty());
     let path = data_directory.join(given_file.unwrap_or(CONFIG_FILE_NAME));
-    let text = match held_files::read_to_string(&path) {
+    let text = match held_files::read(&path) {
         Ok(text) => text,
         Err(error) if error.kind() == io::ErrorKind::NotFound && given_file.is_none() => {
             return Ok(ConfigRead::nothing_from(ConfigFileUse::Absent(path)));

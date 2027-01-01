@@ -3,7 +3,7 @@
 use std::fmt;
 use std::path::{Path, PathBuf};
 
-use super::config_file::{content_of, section_between_brackets};
+use super::config_file::{content_of, lines_of, section_between_brackets};
 
 /// The sections of the networks that nodes share.
 const OF_THE_NETWORKS: [&str; 5] = ["main", "test", "testnet4", "signet", "regtest"];
@@ -30,10 +30,10 @@ impl fmt::Display for WrittenSection {
 }
 
 /// The sections of `text`, which `file` holds: those between brackets, and those before the point of a name written above them.
-pub(super) fn sections_of(text: &str, file: &Path) -> Vec<WrittenSection> {
+pub(super) fn sections_of(text: impl AsRef<[u8]>, file: &Path) -> Vec<WrittenSection> {
     let mut sections = Vec::new();
     let mut is_above_them = true;
-    for (index, raw_line) in text.lines().enumerate() {
+    for (index, raw_line) in lines_of(text.as_ref()).iter().enumerate() {
         let (content, _has_comment) = content_of(raw_line);
         let in_the_name = || {
             let (name, _value) = content.split_once('=')?;
