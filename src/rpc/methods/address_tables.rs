@@ -1,12 +1,8 @@
 //! The address book looked at and filled by hand, for tests: `addpeeraddress`, `getrawaddrman`; and
 //! `exportasmap`, of the map that this node does not carry.
 
-use std::net::IpAddr;
-
 use super::peer_control::ask;
 use crate::address_book::by_hand::{HandAdmission, PlacedAddress, WantedTable};
-use crate::i2p::I2pAddress;
-use crate::onion_address::OnionAddress;
 use crate::peer_endpoint::{PeerEndpoint, PeerHost};
 use crate::rpc::answers::{Answer, boolean, hex, map, number, object, text, time};
 use crate::rpc::json::{Json, JsonObject};
@@ -61,8 +57,14 @@ const GETRAWADDRMAN_ANSWERS: &[Answer] = &[map(
                     "The services that the node offers, as a number.",
                 ),
                 time("time", "When the node at this address was last heard of."),
-                text("source", "Who told of the address.").if_any(),
-                text("source_network", "The network of who told of it.").if_any(),
+                text(
+                    "source",
+                    "Who told of the address: the address itself when the node does not know.",
+                ),
+                text(
+                    "source_network",
+                    "The network of who told of it, or internal for the name of a seed.",
+                ),
                 number(
                     "source_mapped_as",
                     "The network of the Internet of who told of it.",
@@ -101,7 +103,7 @@ pub const METHODS: &[MethodSpec] = &[
         category: Category::Hidden,
         params: &[],
         answers: GETRAWADDRMAN_ANSWERS,
-        summary: "EXPERIMENTAL: this answer may change.\n\nGives every peer address that the node knows, in the place where it is kept.\nThe node does not keep who told it of an address.",
+        summary: "EXPERIMENTAL: this answer may change.\n\nGives every peer address that the node knows, in the place where it is kept.",
         handler: getrawaddrman,
     },
     MethodSpec {
@@ -124,7 +126,7 @@ fn addpeeraddress(scope: &CallScope<'_>) -> Result<Json, RpcError> {
     } else {
         WantedTable::New
     };
-    let host = host_of(text).ok_or_else(|| {
+    let host = PeerHost::of_text(text).ok_or_else(|| {
         RpcError::new(RpcErrorCode::ClientInvalidIpOrSubnet, "Invalid IP address")
     })?;
     let admission = ask(scope, |reply| PeerControl::AddAddress {
@@ -138,21 +140,6 @@ fn addpeeraddress(scope: &CallScope<'_>) -> Result<Json, RpcError> {
     }
     answer.push("success", Json::Bool(admission == HandAdmission::Added));
     Ok(Json::Object(answer))
-}
-
-/// The host written as an address, in brackets or not; a name is none.
-fn host_of(text: &str) -> Option<PeerHost> {
-    if let Ok(onion_address) = text.parse::<OnionAddress>() {
-        return Some(PeerHost::Onion(onion_address));
-    }
-    if let Ok(i2p_address) = text.parse::<I2pAddress>() {
-        return Some(PeerHost::I2p(i2p_address));
-    }
-    let inside = text
-        .strip_prefix('[')
-        .and_then(|rest| rest.strip_suffix(']'));
-    let address: IpAddr = inside.unwrap_or(text).parse().ok()?;
-    Some(PeerHost::Internet(address.to_canonical()))
 }
 
 fn getrawaddrman(scope: &CallScope<'_>) -> Result<Json, RpcError> {
@@ -182,6 +169,13 @@ fn address_json(placed: &PlacedAddress) -> Json {
     object.push("time", Json::unsigned(last_seen));
     let network = endpoint.host().shown_network_name();
     object.push("network", Json::string(network));
+    object.push("source", Json::String(placed.source.to_string()));
+    let source_network = placed.source.shown_network_name();
+    object.push("source_network", Json::string(source_network));
+    if let Some(announcing) = placed.source_announced_by {
+        let number = u64::from(announcing.value());
+        object.push("source_mapped_as", Json::unsigned(number));
+    }
     Json::Object(object)
 }
 

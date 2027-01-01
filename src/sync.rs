@@ -25,6 +25,7 @@ use bitcoin2050_validation::prepared_set::PreparedSet;
 use bitcoin2050_validation::verify::{InputVerifier, VerificationTally};
 use bitcoin2050_validation::{StageTimes, UndoRetention};
 
+use crate::address_book::sources::sources_file_in;
 use crate::address_book::{AddressBook, SeedReach, StrangerDialing};
 use crate::address_index::{self, AlignmentError};
 use crate::anchors_file::{
@@ -1332,6 +1333,7 @@ fn open_session<'context>(
     session.be_reached_through_tor()?;
     session.remember_addresses(&remembered_addresses);
     session.begin_with_the_seeds(remembered_addresses.len());
+    session.read_address_sources_or_tell();
     session.read_reached_addresses_or_tell();
     session.storage = storage;
     session.take_blocks_of_files();
@@ -2703,6 +2705,29 @@ impl<'context> Session<'context> {
         }
         self.write_anchors_file_or_tell();
         self.write_reached_addresses_or_tell();
+        self.write_address_sources_or_tell();
+    }
+
+    /// Goes on from who told the earlier runs of their addresses; without it, each counts as told by itself.
+    fn read_address_sources_or_tell(&mut self) {
+        let Some(persistence) = self.persistence else {
+            return;
+        };
+        let path = sources_file_in(persistence.state_directory());
+        if let Err(error) = self.pool.address_book_mut().read_sources_from(&path) {
+            crate::log_warning!("{} does not read: {error}", path.display());
+        }
+    }
+
+    /// Writes who told of the addresses of the peers file. The node does without it.
+    fn write_address_sources_or_tell(&self) {
+        let Some(persistence) = self.persistence else {
+            return;
+        };
+        let path = sources_file_in(persistence.state_directory());
+        if let Err(error) = self.pool.address_book().write_sources_to(&path) {
+            crate::log_warning!("{} not written: {error}", path.display());
+        }
     }
 
     /// Goes on from the answers of the earlier runs; without them, from none.
@@ -5013,9 +5038,7 @@ fn asks_the_seeds_at_once(
 fn add_answers_of_dns_seeds(book: &mut AddressBook, chain: ChainName) {
     let resolver: Arc<dyn HostResolver + Send + Sync> = Arc::new(SystemResolver);
     for answer in query_dns_seeds_together(chain, &resolver) {
-        for address in answer.addresses {
-            book.add_seed_address(address);
-        }
+        book.take_answer_of_a_seed(&answer);
     }
 }
 

@@ -5,6 +5,7 @@ mod candidates;
 mod net_group;
 mod new_places;
 pub mod self_check;
+pub mod sources;
 
 use std::collections::{HashMap, HashSet, VecDeque};
 use std::net::{IpAddr, Ipv4Addr, Ipv6Addr, SocketAddr};
@@ -15,6 +16,7 @@ use bitcoin2050_p2p::message::ServiceFlags;
 use self::candidates::{AddressTable, Candidates, DrawNetworks, Tries};
 pub use self::net_group::{NetGroup, carried_ipv4, net_group_of};
 use self::new_places::{NewPlace, NewPlaces};
+use self::sources::AddressSource;
 use crate::address::GossipedAddress;
 use crate::as_map::{AsMap, NetworkNumber};
 use crate::ban_list::BanList;
@@ -58,11 +60,13 @@ const OFFLINE_UPDATE_SECONDS: u32 = SECONDS_PER_DAY;
 /// How much older the time known must be for the end of a connection to replace it.
 const CONNECTED_UPDATE_SECONDS: u32 = 20 * 60;
 
-/// When a stranger's address was last seen, and what it offers.
+/// When a stranger's address was last seen, what it offers, and who told of it.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 struct AddressRecord {
     last_seen_seconds: u32,
     services: ServiceFlags,
+    /// `None` when the book does not know.
+    source: Option<AddressSource>,
 }
 
 /// What became of an address offered to the book.
@@ -407,6 +411,7 @@ impl AddressBook {
         let record = AddressRecord {
             last_seen_seconds: seed_address_time(seconds_now()),
             services: REQUIRED_PEER_SERVICES,
+            source: None,
         };
         let outcome = self.admit_stranger(address, record, self.group_of(address.host()));
         if outcome == AdmissionOutcome::Added {
@@ -428,7 +433,14 @@ impl AddressBook {
         } else {
             HEARSAY_PENALTY_SECONDS
         };
-        self.add_told_address(gossiped, Some(self.group_of(source)), penalty_seconds)
+        let group = self.group_of(source);
+        let outcome = self.add_told_address(gossiped, Some(group), penalty_seconds);
+        if let Some(address) = PeerEndpoint::of_gossip(gossiped)
+            && outcome == AdmissionOutcome::Added
+        {
+            self.note_source(address, AddressSource::Host(source));
+        }
+        outcome
     }
 
     /// Adds an address told by the host of `source`, whose own address is not known.
@@ -494,6 +506,7 @@ impl AddressBook {
         let record = AddressRecord {
             last_seen_seconds: claimed_seconds.saturating_sub(penalty_seconds),
             services: gossiped.services,
+            source: None,
         };
         let source = source.unwrap_or_else(|| self.group_of(address.host()));
         self.admit_stranger(address, record, source)

@@ -1211,11 +1211,7 @@ impl PeerPool {
     fn take_seed_answers(&mut self, answers: Vec<SeedAnswer>) {
         let mut added_count = 0_usize;
         for answer in answers {
-            for address in answer.addresses {
-                if self.book.add_seed_address(address) == AdmissionOutcome::Added {
-                    added_count = added_count.saturating_add(1);
-                }
-            }
+            added_count = added_count.saturating_add(self.book.take_answer_of_a_seed(&answer));
         }
         let reason = self.seed_requery.as_ref().map(SeedRequery::last_reason);
         match reason {

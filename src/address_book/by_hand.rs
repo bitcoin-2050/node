@@ -3,6 +3,7 @@
 use bitcoin2050_p2p::message::ServiceFlags;
 
 use super::new_places::PLACES_PER_BUCKET;
+use super::sources::AddressSource;
 use super::{AddressBook, AdmissionOutcome};
 use crate::address::GossipedAddress;
 use crate::as_map::NetworkNumber;
@@ -37,6 +38,10 @@ pub struct PlacedAddress {
     pub last_seen_seconds: u32,
     /// The network of the Internet that announces it, when the operator gave a map of them.
     pub announced_by: Option<NetworkNumber>,
+    /// Who told of it.
+    pub source: AddressSource,
+    /// The network of the Internet that announces who told of it, known as its own is.
+    pub source_announced_by: Option<NetworkNumber>,
 }
 
 impl AddressBook {
@@ -80,6 +85,8 @@ impl AddressBook {
                 };
                 (WantedTable::New, bucket, position)
             };
+            let source = self.source_of(address);
+            let source_host = source.host();
             placed.push(PlacedAddress {
                 table,
                 bucket,
@@ -88,6 +95,8 @@ impl AddressBook {
                 services: record.services,
                 last_seen_seconds: record.last_seen_seconds,
                 announced_by: self.announcing_network_of(address.host()),
+                source,
+                source_announced_by: source_host.and_then(|host| self.announcing_network_of(host)),
             });
         }
         placed

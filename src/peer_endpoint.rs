@@ -575,6 +575,22 @@ impl fmt::Display for PeerHost {
 }
 
 impl PeerHost {
+    /// The host written as an address, in brackets or not; a name is none.
+    #[must_use]
+    pub fn of_text(text: &str) -> Option<PeerHost> {
+        if let Ok(onion_address) = text.parse::<OnionAddress>() {
+            return Some(PeerHost::Onion(onion_address));
+        }
+        if let Ok(i2p_address) = text.parse::<I2pAddress>() {
+            return Some(PeerHost::I2p(i2p_address));
+        }
+        let inside = text
+            .strip_prefix('[')
+            .and_then(|rest| rest.strip_suffix(']'));
+        let address: IpAddr = inside.unwrap_or(text).parse().ok()?;
+        Some(PeerHost::Internet(address.to_canonical()))
+    }
+
     /// The endpoint of this host at `port`.
     #[must_use]
     pub const fn at_port(self, port: u16) -> PeerEndpoint {

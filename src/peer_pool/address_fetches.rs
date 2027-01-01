@@ -16,6 +16,7 @@ use super::{
     offer_of,
 };
 use crate::address::GossipedAddress;
+use crate::address_book::sources::AddressSource;
 use crate::address_book::{AdmissionOutcome, NetGroup, random_below};
 use crate::clock::Instant;
 use crate::connection_threads::ConnectionThread;
@@ -27,6 +28,7 @@ use crate::logging::LogCategory;
 use crate::misbehaviour::DropCause;
 use crate::peer::{LinkWake, PeerError, PeerLink, TransportChoice};
 use crate::peer_directions::{NodeHost, NodeToDial};
+use crate::peer_endpoint::PeerEndpoint;
 use crate::peer_permissions::PeerPermissions;
 use crate::served_blocks::BlocksNeeded;
 use crate::served_chain::ServedChain;
@@ -260,15 +262,22 @@ impl PeerPool {
                 return;
             }
         };
-        let source = match &target.host {
-            NodeHost::Endpoint(endpoint) => self.book.group_of(endpoint.host()),
-            NodeHost::Name(name) => NetGroup::of_name(name),
+        let (group, source) = match &target.host {
+            NodeHost::Endpoint(endpoint) => {
+                let host = endpoint.host();
+                (self.book.group_of(host), AddressSource::Host(host))
+            }
+            NodeHost::Name(name) => (NetGroup::of_name(name), AddressSource::of_name(name)),
         };
         let mut added_count = 0_usize;
         for gossiped in told {
-            if self.book.add_address_told_by(gossiped, source) == AdmissionOutcome::Added {
-                added_count = added_count.saturating_add(1);
+            if self.book.add_address_told_by(gossiped, group) != AdmissionOutcome::Added {
+                continue;
             }
+            if let Some(address) = PeerEndpoint::of_gossip(gossiped) {
+                self.book.note_source(address, source);
+            }
+            added_count = added_count.saturating_add(1);
         }
         crate::log_info!(
             "{added_count} addresses found from {target}, of the {} it told",

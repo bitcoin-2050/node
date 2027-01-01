@@ -4,6 +4,7 @@ use std::time::Duration;
 
 use super::PeerPool;
 use crate::address::GossipedAddress;
+use crate::address_book::sources::AddressSource;
 use crate::address_book::{AdmissionOutcome, random_below};
 use crate::clock::Instant;
 use crate::clock::seconds_now;
@@ -17,6 +18,8 @@ const WAIT_FOR_THE_OTHERS: Duration = Duration::from_mins(1);
 const LOOK_INTERVAL: Duration = Duration::from_millis(500);
 /// How long ago they are said to have been seen: at least this, and at most twice as much. An address that a peer tells of is newer.
 const SEEN_AT_LEAST_SECONDS_AGO: u32 = 7 * 24 * 60 * 60;
+/// Who told of them, by the name that other nodes give.
+const NAME_AS_A_SOURCE: &str = "fixedseeds";
 
 /// Who else may give addresses.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -86,13 +89,17 @@ impl PeerPool {
     }
 
     fn add_fixed_seeds_of(&mut self, networks: &[PeerNetwork]) {
+        let source = AddressSource::of_name(NAME_AS_A_SOURCE);
         let mut added_count = 0_usize;
         for seed in fixed_seeds_of(self.options.chain) {
             if !networks.contains(&seed.network()) {
                 continue;
             }
             let outcome = self.book.add_gossiped_address(&as_seen_long_ago(seed));
-            added_count += usize::from(outcome == AdmissionOutcome::Added);
+            if outcome == AdmissionOutcome::Added {
+                self.book.note_source(seed, source);
+                added_count = added_count.saturating_add(1);
+            }
         }
         crate::log_info!("Added {added_count} fixed seeds from reachable networks.");
     }
