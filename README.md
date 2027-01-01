@@ -59,6 +59,13 @@ The coins of a block can be spent once a hundred others have come after it: 101 
 | repair something | [When something goes wrong](https://github.com/bitcoin-2050/docs/blob/main/guide/node/trouble.md) |
 | see all that it can do, one line each | [CHANGELOG.md](CHANGELOG.md) |
 
+**Nothing to build: there is an image**, for 64-bit Intel, AMD and ARM computers. [Docker and Kubernetes](https://github.com/bitcoin-2050/docs/blob/main/guide/node/docker.md) says how to keep its data, use Compose or a cluster, and run it on a Raspberry Pi:
+
+```sh
+docker run --detach --name my-node --stop-timeout 600 --publish 8333:8333 \
+  --volume bitcoin2050:/home/bitcoin2050/.bitcoin-2050 ghcr.io/bitcoin-2050/bitcoin-node
+```
+
 **Want a program that works with it?** The [cookbook](https://bitcoin2050.org/cookbook/bitcoin/) has them ready, to run as they are and to take in your project: [recipes](#recipes).
 
 **Version 1.0.0 is its first release.** How fast it is, beside others, and how that was measured, is on [bitcoin2050.org/speed](https://bitcoin2050.org/speed/).
