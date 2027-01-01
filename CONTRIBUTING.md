@@ -38,6 +38,8 @@ cargo clippy --all-targets -- -D warnings
 cargo test
 ```
 
+Some tests open hundreds of files and connections at once, and a terminal of macOS allows a program 256. There, type `ulimit -n 4096` first. The node itself asks the system for more when it starts.
+
 ## Tests
 
 Every change comes with its tests. The name of a test starts with what it proves:
