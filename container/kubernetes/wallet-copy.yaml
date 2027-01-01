@@ -2,6 +2,7 @@
 #
 # A pod beside the node, for the time to take a copy of a wallet out of its volume, or to put one back: the image of the node
 # has no program to read nor write a file. It sees the volume at /data, calls nobody, and ends by itself after an hour.
+# `apply` does not start again a pod that has ended: `kubectl --namespace bitcoin2050 delete pod wallet-copy` comes first.
 apiVersion: v1
 kind: Pod
 metadata:
@@ -30,7 +31,8 @@ spec:
       type: RuntimeDefault
   containers:
     - name: files
-      image: docker.io/library/busybox:1.38.0
+      # By its digest, the same for each kind of machine: this program reads wallets.
+      image: docker.io/library/busybox:1.38.0@sha256:850f8d5ddea5167d5818f023fbbf809d9dcffc9d3c844e597e26b27b401ab7d5
       command: [sleep, "3600"]
       securityContext:
         allowPrivilegeEscalation: false

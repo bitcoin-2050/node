@@ -36,6 +36,8 @@ def faults_of(texts):
         yield "the files do not name one version"
     if not re.fullmatch(r"gcr\.io/distroless/\S+@sha256:[0-9a-f]{64}", re.findall(r"^FROM (\S+)$", dockerfile, re.MULTILINE)[-1]):
         yield "the system under the node is not one image"
+    if not re.search(r"^ +image: docker\.io/library/busybox:\S+@sha256:[0-9a-f]{64}$", texts[WALLET_COPY], re.MULTILINE):
+        yield "the pod that reads the wallets is not one image"
     if dockerfile.count("ADD ") != dockerfile.count("--checksum=sha256:"):
         yield "something is downloaded without its sum"
     if re.search(r"^RUN ", dockerfile, re.MULTILINE):
@@ -86,6 +88,7 @@ class FilesOfTheContainer(unittest.TestCase):
             (STATEFUL_SET, "runAsNonRoot: true", "# runAsNonRoot: true", f"{STATEFUL_SET} does not say runAsNonRoot: true"),
             (WALLET_COPY, "runAsUser: 65532", "runAsUser: 0", "the node is not one user"),
             (WALLET_COPY, "activeDeadlineSeconds: 3600", "", f"{WALLET_COPY} does not say activeDeadlineSeconds: 3600"),
+            (WALLET_COPY, "@sha256:", "", "the pod that reads the wallets is not one image"),
             (WALLET_COPY, "drop: [ALL]", "drop: []", f"{WALLET_COPY} does not say drop: [ALL]"),
             ("compose.yaml", "command: []", 'command: ["-rpcbind=0.0.0.0"]', "compose.yaml opens the commands"),
             (open_rpc, "$(RPC_USER_LINE)", "shop:ab$cd", f"{open_rpc} holds a password"),
