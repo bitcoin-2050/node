@@ -593,6 +593,8 @@ pub(crate) enum PeerBehaviour {
     FarAway(Duration),
     /// Answers its first `getheaders` after this delay, and the others at once.
     SlowOnFirstHeaders(Duration),
+    /// Answers its first `getheaders` at once, and each of the others after this delay.
+    SlowAfterFirstHeaders(Duration),
     /// Connects after the others, as [`PeerBehaviour::LateHandshake`], then answers each
     /// `getheaders` after this delay.
     LateAndSlowOnHeaders(Duration),
@@ -1190,6 +1192,9 @@ impl TestPeer {
             | PeerBehaviour::LateAndSlowOnHeaders(delay)
             | PeerBehaviour::ClosesAfterSlowHeaders(delay) => thread::sleep(delay),
             PeerBehaviour::SlowOnFirstHeaders(delay) if is_first_answer => thread::sleep(delay),
+            PeerBehaviour::SlowAfterFirstHeaders(delay) if !is_first_answer => {
+                thread::sleep(delay);
+            }
             PeerBehaviour::GivesHeadersOnceAnotherLeft(departure) => departure.wait(),
             PeerBehaviour::AheadInTheRace(race) if self.is_asked_for_its_last_headers(request) => {
                 race.end_asked.tell();

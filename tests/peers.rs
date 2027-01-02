@@ -692,6 +692,40 @@ fn breaking_a_peer_that_lags_does_not_hold_the_known_messages_back() {
     assert_eq!(synced.dropped_peers.len(), 0);
 }
 
+/// The peer that lags is the only one there at first, the other one still saying who it is: the rest of the messages waits for that
+/// one, and the first is not asked alone for a chain that it does not have, nor dropped for it.
+#[test]
+fn breaking_a_peer_that_lags_alone_is_kept_while_another_one_is_on_its_way() {
+    let chain = chain_of_known_messages();
+    let lagging = chain.first_blocks(3_000);
+    let on_its_way = PeerBehaviour::LateHandshake {
+        announces_tip: false,
+    };
+
+    let (synced, _) =
+        sync_known_messages(Some(&lagging), &chain, &[PeerBehaviour::Honest, on_its_way]);
+
+    assert_eq!(synced.tip, chain.tip());
+    assert_eq!(synced.dropped_peers, Vec::new());
+}
+
+/// The first peer lags behind, and is the fastest as far as the node knows: it gave at once the one message it has, and the
+/// other peer gave the rest before it said that it has no more. Nobody asks it for the end of a chain that it said it does not
+/// have, and it is not dropped for it.
+#[test]
+fn breaking_a_fast_peer_that_lags_is_not_asked_for_the_end_of_the_chain() {
+    let chain = chain_of_known_messages();
+    let lagging = chain.first_blocks(3_000);
+    // Longer than the node waits before it asks another peer for a message, shorter than before others race for the end.
+    let quick_then_late = PeerBehaviour::SlowAfterFirstHeaders(Duration::from_millis(500));
+    let steady = PeerBehaviour::SlowOnHeaders(Duration::from_millis(100));
+
+    let (synced, _) = sync_known_messages(Some(&lagging), &chain, &[quick_then_late, steady]);
+
+    assert_eq!(synced.tip, chain.tip());
+    assert_eq!(synced.dropped_peers, Vec::new());
+}
+
 /// Two peers never answer: the third gives every message, long before the wait for a message that never comes. How long
 /// each silent one costs is judged with a clock of its own, in `src/header_shares.rs`.
 #[test]

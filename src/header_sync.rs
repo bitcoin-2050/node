@@ -1084,8 +1084,11 @@ impl<'pool> PoolPeerHeaders<'pool> {
             let now = Instant::now();
             let is_awaited = shared.awaited_start() == Some(first_hash);
             let has_a_peer = connected.is_empty() || shared.has_a_peer(&connected);
-            if !is_awaited || !has_a_peer {
-                self.end_sharing();
+            // Those connected lag behind the chain of the network: left alone with one of them, the node would leave it for that, and
+            // wait for the others all the same.
+            let is_another_to_come = shared.has_a_giver() && self.pool.is_calling_a_peer();
+            if !is_awaited || !(has_a_peer || is_another_to_come) {
+                self.end_sharing(Some(position.height));
                 return Ok(None);
             }
             if let Some((peer, headers)) = shared.take_awaited(now) {
@@ -1129,13 +1132,18 @@ impl<'pool> PoolPeerHeaders<'pool> {
         });
     }
 
-    /// From now on the fastest peer is asked alone; what the others still send is dropped.
-    fn end_sharing(&mut self) {
+    /// From now on the fastest peer is asked alone, of those that say they have the block at `next_from`, the height to go on from;
+    /// what the others still send is dropped. One that lags may be the fastest for the one message it has: asked for the rest, it
+    /// would answer with headers from further back, and be left for it.
+    fn end_sharing(&mut self, next_from: Option<u32>) {
         let sharing = std::mem::replace(&mut self.sharing, Sharing::Over);
         let Sharing::Shared { shared, started_at } = sharing else {
             return;
         };
-        if let Some(fastest) = shared.fastest_peer() {
+        let fastest_ahead = next_from.and_then(|height| {
+            shared.fastest_peer_where(|peer| announces_at_least(self.pool, peer, height))
+        });
+        if let Some(fastest) = fastest_ahead.or_else(|| shared.fastest_peer()) {
             self.peer = fastest;
         }
         self.sent_ahead.clear();
@@ -1333,7 +1341,8 @@ impl HeadersSource for PoolPeerHeaders<'_> {
     }
 
     fn expect_requests_after(&mut self, first_hashes: Vec<BlockHash>) {
-        self.end_sharing();
+        // The walk to come starts from blocks that every peer has.
+        self.end_sharing(None);
         self.expected_first_hashes = first_hashes;
         self.sharing = Sharing::NotTried;
     }
@@ -1545,11 +1554,20 @@ fn peer_at_fault(
     first_peer
 }
 
+/// The height of its chain that `peer` said in its `version`: -1 when it does not know.
+fn announced_height(pool: &PeerPool, peer: PeerId) -> Option<i64> {
+    let handshake = pool.handshake_of(peer)?;
+    Some(handshake.their_version.start_height.into())
+}
+
 /// Whether `peer` said, in its `version`, that its chain goes beyond `height`.
 fn announces_beyond(pool: &PeerPool, peer: PeerId, height: u32) -> bool {
-    pool.handshake_of(peer).is_some_and(|handshake| {
-        i64::from(handshake.their_version.start_height) > i64::from(height)
-    })
+    announced_height(pool, peer).is_some_and(|announced| announced > i64::from(height))
+}
+
+/// Whether `peer` said, in its `version`, that its chain reaches `height`.
+fn announces_at_least(pool: &PeerPool, peer: PeerId, height: u32) -> bool {
+    announced_height(pool, peer).is_some_and(|announced| announced >= i64::from(height))
 }
 
 /// Whether `failure` is a fault of the headers an answer carried, rather than of the first peer's

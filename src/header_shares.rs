@@ -339,6 +339,11 @@ impl SharedHeaders {
             .is_some_and(|found| found.is_set_aside)
     }
 
+    /// Whether a peer gave one of the messages: the chain they make is then that of the network.
+    pub(crate) fn has_a_giver(&self) -> bool {
+        !self.givers.is_empty()
+    }
+
     /// Whether one of the `connected` peers may still be asked.
     pub(crate) fn has_a_peer(&self, connected: &[PeerId]) -> bool {
         connected.iter().any(|peer| !self.is_set_aside(*peer))
@@ -411,8 +416,14 @@ impl SharedHeaders {
 
     /// The peer that answers the soonest, of those not set aside; any of them before the first answer.
     pub(crate) fn fastest_peer(&self) -> Option<PeerId> {
+        self.fastest_peer_where(|_any| true)
+    }
+
+    /// [`SharedHeaders::fastest_peer`], of those that `is_wanted` takes.
+    pub(crate) fn fastest_peer_where(&self, is_wanted: impl Fn(PeerId) -> bool) -> Option<PeerId> {
         let asked = self.peers.iter().filter(|(_, found)| !found.is_set_aside);
         asked
+            .filter(|(peer, _)| is_wanted(**peer))
             .min_by_key(|(_, found)| found.answer_time.unwrap_or(Duration::MAX))
             .map(|(peer, _)| *peer)
     }
@@ -441,7 +452,7 @@ impl SharedHeaders {
     /// The peers behind the chain shared out, or on another one. None when nobody gave any message of it: the chain itself is
     /// then not that of the network.
     pub(crate) fn peers_behind(&self) -> Vec<PeerId> {
-        if self.givers.is_empty() {
+        if !self.has_a_giver() {
             return Vec::new();
         }
         let peers = self.peers.iter().filter(|(_, found)| found.is_set_aside);
@@ -645,6 +656,26 @@ mod tests {
             };
             assert_eq!(again, [asked_of_another]);
         }
+    }
+
+    /// The peer that answers the soonest is not the one to ask when it does not have what comes next: the soonest of the others is, if
+    /// there is one.
+    #[test]
+    fn breaking_the_fastest_peer_is_passed_over_where_it_is_not_wanted() {
+        let chain = TestChain::of_messages(3);
+        let start = Instant::now();
+        let mut shared = chain.shared(start);
+        let requests = shared.next_requests(&[peer(1), peer(2), peer(3)], start);
+        for request in &requests {
+            let answer_time =
+                Duration::from_millis(10) * u32::try_from(request.peer.number()).unwrap();
+            shared.take_answer(request.peer, chain.answer(*request), start + answer_time);
+        }
+
+        assert_eq!(shared.fastest_peer(), Some(peer(1)));
+        let fastest_ahead = shared.fastest_peer_where(|candidate| candidate != peer(1));
+        assert_eq!(fastest_ahead, Some(peer(2)));
+        assert_eq!(shared.fastest_peer_where(|_any| false), None);
     }
 
     /// A new block announced while the peer owes an answer: the answer is awaited all the same.

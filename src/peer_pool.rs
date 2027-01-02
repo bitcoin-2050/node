@@ -2154,16 +2154,18 @@ impl PeerPool {
     /// DNS seeds will be asked again when the book stays empty.
     #[must_use]
     pub fn has_prospects(&self) -> bool {
-        let is_connecting = self
-            .peers
-            .values()
-            .any(|running| running.kind.is_outbound() && !running.is_connected);
-        is_connecting
+        self.is_calling_a_peer()
             || self.address_fetches.is_under_way()
             || self.has_candidate_left()
             || (self.seed_requery.is_some() && self.candidate_order == CandidateOrder::Random)
             || self.waits_without_seeds
             || self.named_redials.is_some()
+    }
+
+    /// Whether a peer that the node called has still to answer, or to say who it is.
+    pub(crate) fn is_calling_a_peer(&self) -> bool {
+        let mut called = self.peers.values();
+        called.any(|running| running.kind.is_outbound() && !running.is_connected)
     }
 
     /// Whether the book still gives an address to dial: any the operator named, or one a draw
