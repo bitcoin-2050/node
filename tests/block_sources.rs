@@ -596,10 +596,12 @@ fn derived_all_that_a_late_peer_owes_is_asked_elsewhere_in_one_message() {
         new_blocks.iter().map(|bytes| header_of(bytes)).collect()
     };
     let (given, was_given) = mpsc::channel();
+    let meeting = Meeting::default();
     let late = thread::spawn({
         let (common, one_more, longer) = (common.clone(), one_more.clone(), longer.clone());
+        let meeting = meeting.clone();
         move || {
-            let mut peer = ScriptedPeer::accept(&late_listener, &common);
+            let mut peer = ScriptedPeer::accept_beside(&late_listener, &common, &meeting);
             peer.serve_until_followed();
             peer.blocks = one_more.block_bytes();
             peer.send_headers(headers_after(&one_more, &common));
@@ -613,7 +615,7 @@ fn derived_all_that_a_late_peer_owes_is_asked_elsewhere_in_one_message() {
             peer.serve_until(WITHIN, |peer| peer.is_closed);
         }
     });
-    let mut honest = ScriptedPeer::accept(&honest_listener, &common);
+    let mut honest = ScriptedPeer::accept_beside(&honest_listener, &common, &meeting);
     honest.serve_until_followed();
     was_given.recv().unwrap();
 

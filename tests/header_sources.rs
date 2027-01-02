@@ -112,10 +112,14 @@ fn answers_heard(peer: &ScriptedPeer) -> usize {
     peer.heard.iter().filter(|heard| *heard == "pong").count()
 }
 
-/// The node and `peer` have read all that each sent the other before.
+/// The node and `peer` have read all that each sent the other before, and the node is done with it.
+///
+/// The `ping` of the node is answered first: the loop takes this answer after the introduction of the peer, and the pongs below come
+/// after both. One before it would say nothing of the headers that the node asks for once it knows the peer.
 fn settle(peer: &mut ScriptedPeer) {
     assert!(peer.serve_until(WITHIN, |peer| {
-        peer.heard.iter().any(|heard| heard == "verack")
+        let has_heard = |command| peer.heard.iter().any(|heard| heard == command);
+        has_heard("verack") && has_heard("ping")
     }));
     for _ in 0..2 {
         let answers_before = answers_heard(peer);
