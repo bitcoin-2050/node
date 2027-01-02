@@ -12,7 +12,7 @@ use bitcoin2050_p2p::command::CommandName;
 use bitcoin2050_p2p::constants::{MAX_HEADERS_PER_MESSAGE, PROTOCOL_VERSION};
 use bitcoin2050_p2p::message::{
     GetHeadersMessage, HeadersMessage, InventoryKind, InventoryList, MessageFrame, NetworkMessage,
-    PeerAddress, RelayField, ServiceFlags, UserAgent, VersionMessage,
+    PeerAddress, PingNonce, RelayField, ServiceFlags, UserAgent, VersionMessage,
 };
 use bitcoin2050_p2p::network::Network;
 use bitcoin2050_p2p::transport::{Transport, TransportEvent};
@@ -26,6 +26,9 @@ const READ_TIMEOUT: Duration = Duration::from_millis(20);
 const HEADER_BYTES: usize = 80;
 /// How long a step waits for what it expects: far more than a loaded machine needs.
 const WITHIN: Duration = Duration::from_secs(60);
+
+/// The `ping` that follows the first headers that a peer gives: its `pong` leaves once the node has taken them.
+const AFTER_THE_FIRST_HEADERS: PingNonce = PingNonce(0x6d65_6574);
 
 /// What a peer does when it is asked for blocks.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -42,12 +45,13 @@ pub(crate) enum AskedForHeaders {
 }
 
 /// The peers of one node, two unless told: none gives the last block of its chain before the node has asked them all for headers,
-/// which it does as soon as it knows a peer. It then has them all when it reaches the tip, however late one of them came, and
-/// follows them all.
+/// which it does as soon as it knows a peer, and has taken their answers. At the tip, it then knows what each of them has, however
+/// late one of them came, and asks them all for what follows. At the tip before an answer, it would ask that peer once more from
+/// the block before, and never from the tip.
 #[derive(Debug, Clone)]
 pub(crate) struct Meeting {
     peer_count: usize,
-    asked_count: Arc<AtomicUsize>,
+    met_count: Arc<AtomicUsize>,
 }
 
 impl Default for Meeting {
@@ -60,12 +64,16 @@ impl Meeting {
     pub(crate) fn among(peer_count: usize) -> Meeting {
         Meeting {
             peer_count,
-            asked_count: Arc::default(),
+            met_count: Arc::default(),
         }
     }
 
     fn is_complete(&self) -> bool {
-        self.asked_count.load(Ordering::SeqCst) >= self.peer_count
+        self.met_count.load(Ordering::SeqCst) >= self.peer_count
+    }
+
+    fn count_one_more(&self) {
+        self.met_count.fetch_add(1, Ordering::SeqCst);
     }
 }
 
@@ -332,6 +340,12 @@ impl ScriptedPeer {
     }
 
     fn answer(&mut self, frame: &MessageFrame) {
+        if let (Some(meeting), Ok(NetworkMessage::Pong(AFTER_THE_FIRST_HEADERS))) =
+            (&self.meeting, NetworkMessage::decode(frame))
+        {
+            meeting.count_one_more();
+            return;
+        }
         self.heard.push(frame.command.as_text().to_owned());
         if matches!(frame.command.as_text(), "merkleblock" | "tx") {
             self.given_to_a_light_wallet.push(frame.clone());
@@ -382,12 +396,15 @@ impl ScriptedPeer {
     }
 
     fn answer_getheaders(&mut self, request: &GetHeadersMessage) {
-        if let (Some(meeting), true) = (&self.meeting, self.asked_headers_from.is_empty()) {
-            meeting.asked_count.fetch_add(1, Ordering::SeqCst);
-        }
+        let is_first_question = self.asked_headers_from.is_empty();
+        let newly_met = self.meeting.clone().filter(|_| is_first_question);
         let locator = request.locator.hashes();
         self.asked_headers_from.extend(locator.first());
         if self.asked_for_headers == AskedForHeaders::SaysNothing {
+            // No answer of it is to come.
+            if let Some(meeting) = newly_met {
+                meeting.count_one_more();
+            }
             return;
         }
         let hashes = self.hashes();
@@ -398,6 +415,9 @@ impl ScriptedPeer {
         let one_message = after_fork.take(MAX_HEADERS_PER_MESSAGE);
         let headers = one_message.map(|bytes| header_of(bytes)).collect();
         self.send_headers(headers);
+        if newly_met.is_some() {
+            self.send(&NetworkMessage::Ping(AFTER_THE_FIRST_HEADERS));
+        }
     }
 
     /// The place of the block `block_hash`. Only the headers that changed are hashed again: a node asks for its blocks one
