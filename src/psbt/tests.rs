@@ -384,6 +384,27 @@ fn derived_joined_transactions_keep_every_input_and_output_but_no_signature() {
     assert_eq!(twice.0, outpoint(1));
 }
 
+/// A version is a number without a sign, as where it allows relative lock times.
+#[test]
+fn derived_joined_transactions_have_the_highest_version_without_a_sign() {
+    const HIGHEST_VERSION: i32 = -1;
+    let version_of_joined = |versions: [i32; 2]| {
+        let psbts = [(1, versions[0]), (3, versions[1])].map(|(first_outpoint, version)| {
+            let mut transaction = transaction();
+            transaction.version = version;
+            transaction.inputs[0].previous_output = outpoint(first_outpoint);
+            transaction.inputs[1].previous_output = outpoint(first_outpoint + 1);
+            Psbt::from_transaction(&transaction, PsbtVersion::Zero)
+        });
+        let joined = Psbt::join(&psbts, &mut NodeRandom::seeded(1)).unwrap();
+        joined.transaction_version
+    };
+    assert_eq!(version_of_joined([2, HIGHEST_VERSION]), HIGHEST_VERSION);
+    assert_eq!(version_of_joined([HIGHEST_VERSION, 2]), HIGHEST_VERSION);
+    assert_eq!(version_of_joined([2, 3]), 3);
+    assert_eq!(version_of_joined([0, 0]), 1);
+}
+
 /// A legacy signature does not cover the amount spent: whoever gives the coin alone may lie about it, and
 /// the signer would pay the difference as a fee.
 #[test]

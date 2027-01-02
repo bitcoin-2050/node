@@ -107,7 +107,9 @@ impl Psbt {
         };
         let mut spent = BTreeSet::new();
         for psbt in psbts {
-            joined.transaction_version = joined.transaction_version.max(psbt.transaction_version);
+            let highest = joined.transaction_version.cast_unsigned();
+            let version = psbt.transaction_version.cast_unsigned();
+            joined.transaction_version = highest.max(version).cast_signed();
             let lock_time = psbt.fallback_lock_time.unwrap_or(0);
             let earliest = joined.fallback_lock_time.unwrap_or(u32::MAX).min(lock_time);
             joined.fallback_lock_time = Some(earliest);
