@@ -54,7 +54,7 @@ pub const DEFAULT_SILENCE_LIMIT: SilenceLimit = SilenceLimit::After(Duration::fr
 /// node's thread per connection does, so that a flood of connections cannot exhaust threads.
 pub const DEFAULT_CONNECTION_COUNT: usize = 16;
 /// The threads of those who did not finish asking yet, or who wait with a password. The callers without one, and those who leave, have threads of their own
-/// below: however many they are, a newcomer finds one of these.
+/// below: however many they are, they take none of these.
 const THREADS_OF_THE_NEWCOMERS: usize = 128;
 /// The callers without a password who wait while others read their answers. One more is told to come back: they would take every thread otherwise.
 const MOST_WAITING_FOR_AN_ANSWER: usize = 64;
@@ -1845,7 +1845,10 @@ mod tests {
             let (stream, _address) = listener.accept().unwrap();
             let began_at = Instant::now();
             close_after_the_last_answer(&stream, &server.shared);
-            began_at.elapsed()
+            let elapsed = began_at.elapsed();
+            // Its thread is counted out again: after so many clients, nobody would have the time to read otherwise.
+            assert_eq!(counted.load(Ordering::Acquire), closing_threads);
+            elapsed
         };
 
         let in_the_last_thread = time_to_close_beside(THREADS_OF_THE_LAST_ANSWERS - 1);
@@ -1888,6 +1891,8 @@ mod tests {
             settings.connection_count = place_count;
             let context = Arc::new(RpcContext::for_tests());
             let server = RpcServer::start(settings, credentials(), context).unwrap();
+            let places_of_the_strangers = &server.shared.places_without_a_password;
+            assert_eq!(places_of_the_strangers.place_count(), place_count);
             let most_threads = server.shared.most_threads();
             let known_users = place_count;
             let strangers = place_count + MOST_WAITING_FOR_AN_ANSWER + THREADS_OF_THE_LAST_ANSWERS;

@@ -89,13 +89,18 @@ fn derived_the_same_file_in_utf_8_reads_the_same() {
 #[test]
 fn breaking_a_file_in_utf_16_is_refused() {
     let text = "proxy=127.0.0.1:9\nlisten=0";
-    for bytes_of in [u16::to_le_bytes, u16::to_be_bytes] {
+    let with_its_mark = format!("\u{feff}{text}");
+    for (written, bytes_of) in [
+        (
+            with_its_mark.as_str(),
+            u16::to_le_bytes as fn(u16) -> [u8; 2],
+        ),
+        (with_its_mark.as_str(), u16::to_be_bytes),
+        (text, u16::to_le_bytes),
+        (text, u16::to_be_bytes),
+    ] {
         let directory = fresh_directory("config-utf-16");
-        let bytes: Vec<u8> = "\u{feff}"
-            .encode_utf16()
-            .chain(text.encode_utf16())
-            .flat_map(bytes_of)
-            .collect();
+        let bytes: Vec<u8> = written.encode_utf16().flat_map(bytes_of).collect();
         std::fs::write(directory.join("bitcoin.conf"), bytes).unwrap();
 
         let refusal = refusal_to_start(Network::Regtest, &directory, &[ALONE]);
@@ -105,5 +110,22 @@ fn breaking_a_file_in_utf_16_is_refused() {
             "{refusal}"
         );
         std::fs::remove_dir_all(&directory).unwrap();
+    }
+}
+
+/// Some editors of Windows write a mark before a text in UTF-8: read as a part of the first name, it would have the node pass over that setting.
+#[test]
+fn inverse_the_mark_of_a_file_in_utf_8_hides_no_setting() {
+    for text in [
+        "rpcthreads=3\n",
+        "[regtest]\nrpcthreads=3\n",
+        "# a note\nrpcthreads=3\n",
+    ] {
+        let directory = fresh_directory("config-utf-8-mark");
+        std::fs::write(directory.join("bitcoin.conf"), format!("\u{feff}{text}")).unwrap();
+
+        let node = Daemon::start_in(&directory, &[ALONE]);
+
+        assert!(node.log().contains("rpcthreads=\"3\""), "{text}");
     }
 }

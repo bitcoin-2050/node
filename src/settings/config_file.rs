@@ -12,6 +12,9 @@ const COMMENT_START: char = '#';
 /// The option the node refuses a `#` in, for it would be cut.
 const PASSWORD_OPTION: &str = "rpcpassword";
 
+/// What some editors of Windows write before a text in UTF-8.
+const UTF_8_MARK: &[u8] = b"\xef\xbb\xbf";
+
 /// One `name=value` of the file.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ConfigEntry {
@@ -27,8 +30,13 @@ pub struct ConfigEntry {
 
 /// The lines of a file's `text`, in any encoding: what is not UTF-8 reads as U+FFFD.
 pub(super) fn lines_of(text: &[u8]) -> Vec<String> {
-    let whole = String::from_utf8_lossy(text);
+    let whole = String::from_utf8_lossy(without_its_mark(text));
     whole.lines().map(str::to_owned).collect()
+}
+
+/// `text` without the mark of its encoding: read as a part of the first name, it would have the node pass over that setting, the proxy maybe.
+fn without_its_mark(text: &[u8]) -> &[u8] {
+    text.strip_prefix(UTF_8_MARK).unwrap_or(text)
 }
 
 /// The entries of a configuration file's `text`, in order. A comment, and what the node does not read, may be in any encoding.

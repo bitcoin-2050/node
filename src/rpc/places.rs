@@ -406,6 +406,10 @@ impl Drop for ConnectionPlace<'_> {
 
 #[cfg(test)]
 impl ConnectionPlaces {
+    pub(super) fn place_count(&self) -> usize {
+        self.count
+    }
+
     pub(super) fn holder_count(&self) -> usize {
         self.lock().by_arrival.len()
     }
@@ -673,7 +677,7 @@ mod tests {
         assert!(held[0].wake() && held[1].wake());
     }
 
-    /// A program that asked for something lately keeps its connection: whoever comes waits without an answer, and is told nothing.
+    /// A program that asked for something lately keeps its connection: whoever comes waits for a place.
     #[test]
     fn breaking_a_newcomer_does_not_take_the_place_of_a_known_user_who_called_lately() {
         let listener = TcpListener::bind("127.0.0.1:0").unwrap();
