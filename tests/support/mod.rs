@@ -542,7 +542,8 @@ impl RaceInOrder {
 /// What a peer is asked for.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum AskedFor {
-    Headers,
+    /// The end of its headers: those before it, if one message does not hold them all, are given at once.
+    ItsLastHeaders,
     Blocks,
 }
 
@@ -1250,6 +1251,9 @@ impl TestPeer {
 
     /// The wait of a peer slow on headers, or of one that lets another go first.
     fn wait_before_headers(&self, request: &GetHeadersMessage) {
+        if self.is_asked_for_its_last_headers(request) {
+            self.let_the_second_connect(AskedFor::ItsLastHeaders);
+        }
         let is_first_answer = self.record.sent_header_count == 0;
         match self.behaviour {
             PeerBehaviour::SlowOnHeaders(delay) | PeerBehaviour::ClosesAfterSlowHeaders(delay) => {
@@ -1267,10 +1271,6 @@ impl TestPeer {
                 thread::sleep(LATE_HANDSHAKE_DELAY);
             }
             PeerBehaviour::BehindInTheRace(race) => race.end_asked.wait(),
-            // The other peers are connected by then.
-            PeerBehaviour::EndsItsHeadersThenLies(_) if is_first_answer => {
-                thread::sleep(LATE_HANDSHAKE_DELAY * 3);
-            }
             _ => {}
         }
     }
@@ -1326,7 +1326,6 @@ impl TestPeer {
 
     /// The headers after the first locator hash it knows, up to the stop hash or 2,000.
     fn answer_getheaders(&mut self, request: &GetHeadersMessage) {
-        self.let_the_second_connect(AskedFor::Headers);
         self.wait_before_headers(request);
         let asks_after_switch_point = self
             .switch

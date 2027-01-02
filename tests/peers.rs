@@ -527,7 +527,7 @@ fn breaking_message_ends_of_another_chain_are_not_asked_for() {
 #[test]
 fn breaking_a_racers_bad_header_costs_the_racer_its_place_and_not_the_peer_asked() {
     let chain = RegtestChain::with_spends();
-    let order = ConnectedInOrder::once_the_first_is_asked_for(AskedFor::Headers);
+    let order = ConnectedInOrder::once_the_first_is_asked_for(AskedFor::ItsLastHeaders);
     let lies = PeerBehaviour::EndsItsHeadersThenLies(10);
     let (liar, _liar_served) = serve(&chain, lies.first_of(order));
     // Later than the time a longer answer is awaited: the liar's end is believed first.
@@ -555,10 +555,10 @@ fn breaking_a_short_answer_does_not_start_the_first_pass_again() {
     let mut chain = RegtestChain::new();
     chain.mine_empty_blocks(BLOCKS);
     let lagging = chain.first_blocks(2_010);
-    // The first to be asked, and the other one connected by its answer.
-    let order = ConnectedInOrder::once_the_first_is_asked_for(AskedFor::Headers);
+    // The first to be asked, and the other one connected by its short answer.
+    let order = ConnectedInOrder::once_the_first_is_asked_for(AskedFor::ItsLastHeaders);
     let behaviours = [
-        PeerBehaviour::SlowOnFirstHeaders(Duration::from_secs(1)).first_of(order),
+        PeerBehaviour::Honest.first_of(order),
         PeerBehaviour::Honest.second_of(order),
     ];
     let mut options = test_options(2);

@@ -562,7 +562,7 @@ fn derived_the_peer_first_with_a_heavier_header_is_noted_as_announcing_it() {
     let directory = TestDirectory::new("follow-announcement-time");
 
     // The one that stays is connected too when the other one switches.
-    let order = ConnectedInOrder::once_the_first_is_asked_for(AskedFor::Headers);
+    let order = ConnectedInOrder::once_the_first_is_asked_for(AskedFor::ItsLastHeaders);
     let stays = PeerBehaviour::Honest.first_of(order);
     let switches = PeerBehaviour::Honest.second_of(order);
     let (staying, staying_peer) = serve(&old_branch, stays);
