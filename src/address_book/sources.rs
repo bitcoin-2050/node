@@ -15,7 +15,7 @@ use super::{AddressBook, AdmissionOutcome, MAX_CANDIDATE_ADDRESSES};
 use crate::base32;
 use crate::dns_seeds::{SeedAnswer, service_filtered_name};
 use crate::peer_endpoint::{PeerEndpoint, PeerHost, PeerNetwork};
-use crate::system_files::replace_file;
+use crate::system_files::{none_if_absent, replace_file};
 
 /// The file, beside the peers file.
 const FILE_NAME: &str = "address-sources.tsv";
@@ -192,7 +192,8 @@ impl AddressBook {
             lines.extend(noted.map(|source| format!("{address}\t{source}")));
         }
         if lines.len() == 1 {
-            return Ok(());
+            // One of an earlier run would tell of addresses that the operator had forgotten.
+            return held_files::remove_file(path).or_else(none_if_absent);
         }
         lines.push(String::new());
         replace_file(path, lines.join("\n").as_bytes())
@@ -375,6 +376,21 @@ mod tests {
 
         book.write_sources_to(&path).unwrap();
         book.read_sources_from(&path).unwrap();
+
+        assert!(!path.exists());
+        std::fs::remove_dir_all(path.parent().unwrap()).unwrap();
+    }
+
+    /// The operator removes `peers.dat` so that the node forgets: what it was told by whom goes too.
+    #[test]
+    fn inverse_a_book_that_forgot_its_addresses_leaves_no_file_of_them() {
+        let path = file("forgotten");
+        let mut book = empty_book();
+        hear(&mut book, "8.8.8.8:8333", "9.9.9.9");
+        book.write_sources_to(&path).unwrap();
+        assert!(path.exists());
+
+        empty_book().write_sources_to(&path).unwrap();
 
         assert!(!path.exists());
         std::fs::remove_dir_all(path.parent().unwrap()).unwrap();

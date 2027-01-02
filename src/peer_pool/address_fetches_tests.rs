@@ -4,10 +4,13 @@ use std::time::Duration;
 
 use super::{FetchOutcome, SEED_NODE_INTERVAL, SEED_NODE_RETRY_INTERVAL};
 use crate::address::GossipedAddress;
+use crate::address_book::sources::AddressSource;
 use crate::chain::ChainName;
-use crate::clock::Instant;
+use crate::clock::{Instant, seconds_now};
+use crate::handshake::REQUIRED_PEER_SERVICES;
 use crate::peer::PeerError;
 use crate::peer_directions::NodeToDial;
+use crate::peer_endpoint::{PeerEndpoint, PeerHost};
 use crate::peer_pool::tests::automatic_pool;
 use crate::peer_pool::{ConnectionError, ConnectionKind, PeerPool};
 
@@ -117,4 +120,28 @@ fn derived_addresses_being_called_have_the_seed_node_wait() {
     assert_eq!(asked_at(&mut pool, start), None);
     let later = start + SEED_NODE_INTERVAL + MARGIN;
     assert_eq!(asked_at(&mut pool, later), Some(only));
+}
+
+/// What a node asked for addresses tells is noted as told by it: by its address, or by its name where it is known by that alone.
+#[test]
+fn passing_an_address_is_noted_as_told_by_the_node_that_was_asked() {
+    const NAME: &str = "seed.example";
+    let by_its_address = AddressSource::Host(PeerHost::of_text(SECOND).unwrap());
+    for (asked, expected) in [
+        (SECOND, by_its_address),
+        (NAME, AddressSource::of_name(NAME)),
+    ] {
+        let mut pool = automatic_pool(ChainName::Mainnet);
+        let told: PeerEndpoint = "9.9.9.9:8333".parse().unwrap();
+        let gossiped = GossipedAddress {
+            time_seconds: seconds_now(),
+            services: REQUIRED_PEER_SERVICES,
+            address: told.network_address(),
+            port: told.port(),
+        };
+
+        answer(&mut pool, &seed_node(asked), Ok(vec![gossiped]));
+
+        assert_eq!(pool.book.source_of(&told), expected, "{asked}");
+    }
 }

@@ -185,6 +185,21 @@ mod tests {
         assert!(networks.contains(&PeerNetwork::Ipv6));
     }
 
+    /// Nobody told of them but the program, under the name that other nodes give.
+    #[test]
+    fn derived_the_program_is_the_source_of_its_addresses() {
+        let mut pool = automatic_pool(ChainName::Mainnet);
+
+        pool.add_fixed_seeds_of(&PeerNetwork::ALL);
+
+        let kept = pool.book.addresses_to_remember();
+        assert_ne!(kept.len(), 0);
+        for address in kept {
+            let source = pool.book.source_of(address);
+            assert_eq!(source, AddressSource::of_name("fixedseeds"), "{address}");
+        }
+    }
+
     /// An address that a peer tells of is newer than any of the program's.
     #[test]
     fn derived_they_are_said_to_be_a_week_old_at_least_and_two_at_most() {
