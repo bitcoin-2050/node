@@ -208,6 +208,29 @@ pub struct PeerHandshake {
     pub peer_spent_coins: SpentCoinsAccess,
 }
 
+#[cfg(test)]
+impl PeerHandshake {
+    /// What a peer at `address` says that wants payments, on a chain without a block.
+    pub(crate) fn for_tests(address: SocketAddr) -> PeerHandshake {
+        let offer = HandshakeOffer {
+            services: REQUIRED_PEER_SERVICES,
+            transaction_relay: TransactionRelayMode::Enabled,
+            user_agent: OwnUserAgent::default(),
+        };
+        PeerHandshake {
+            their_version: node_version_message_with(address, 0, offer)
+                .expect("the version of a peer of the tests"),
+            relays_by_wtxid: true,
+            wants_addrv2: true,
+            transport: TransportKind::V1Plaintext,
+            session_id: None,
+            retried_in_v1: false,
+            peer_archive: None,
+            peer_spent_coins: SpentCoinsAccess::NotNegotiated,
+        }
+    }
+}
+
 /// The features (BIP434) the node's side of a handshake announces, each sent between the peer's
 /// `version` and our `verack` when the peer is one of our nodes on a protocol that knows BIP434
 /// ([`crate::archive::negotiated::sends_feature_to`]).

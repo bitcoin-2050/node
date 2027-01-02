@@ -42,14 +42,16 @@ use crate::flow_control::{BufferBounds, MAX_RECEIVE_BUFFER_BYTES, MAX_SEND_BUFFE
 use crate::genesis::genesis_block_bytes;
 use crate::handshake::{
     AddressRelayRole, HandshakeError, HandshakeOffer, HandshakeSettings, LocalNonces,
-    NODE_SERVICES, complete_inbound_handshake,
+    NODE_SERVICES, PeerHandshake, complete_inbound_handshake,
 };
 use crate::logging::{LogCategory, LogLevel};
 use crate::misbehaviour::DropCause;
 use crate::peer::{PeerError, PeerLink, PeerMessage, TransportChoice, UNREADABLE_PONG};
 use crate::receipt_check::CopiedBlock;
 use crate::services::peer_facts::disconnect_peer;
-use crate::services::requests::{AddNodeCommand, DisconnectTarget, PeerCommandRefusal};
+use crate::services::requests::{
+    AddNodeCommand, DisconnectTarget, LocalRequest, PeerCommandRefusal,
+};
 use crate::siphash::SipHashKey;
 use crate::sync::HANDSHAKE_TIMEOUT;
 use crate::test_ports::unused_local_port;
@@ -1818,4 +1820,56 @@ fn derived_the_three_last_to_give_a_block_are_asked_for_the_next_at_once() {
     let is_asked = |peer| pool.compact_state_of(peer).unwrap().is_our_announcer;
     assert_eq!(peers.map(is_asked), [false, true, true, true]);
     assert!(!is_asked(without));
+}
+
+/// The handshake of a peer is over, and the event that says so waits behind others: the peer counts from the moment the pool is asked
+/// to look, and its event is handed over all the same, once.
+#[test]
+fn inverse_a_peer_noted_before_its_turn_is_handed_over_once_in_its_turn() {
+    let mut pool = automatic_pool(ChainName::Regtest);
+    let peer = pool.register_silent_peer(public_node(1), ConnectionKind::OutboundFullRelay);
+    pool.end_handshake_of(peer, PeerHandshake::for_tests(public_node(1)));
+    assert_eq!(pool.all_connected_peers(), []);
+
+    for _ in 0..2 {
+        pool.note_who_just_connected();
+        assert_eq!(pool.all_connected_peers(), [peer]);
+    }
+
+    let mut handed_over = Vec::new();
+    while let Some(event) = pool.next_event(Instant::now() + EVENT_LOOK) {
+        handed_over.push(event);
+    }
+    assert!(
+        matches!(&handed_over[..], [PeerEvent::Connected { peer: connected, .. }] if *connected == peer),
+        "{handed_over:?}"
+    );
+}
+
+/// An operator who saw the node answer a new peer asks for the peers: his request comes before the event of the peer, and the peer
+/// is there all the same.
+#[test]
+fn breaking_a_request_handed_over_before_a_new_peer_finds_it_connected() {
+    let mut pool = automatic_pool(ChainName::Regtest);
+    let peer = pool.register_silent_peer(public_node(1), ConnectionKind::OutboundFullRelay);
+    pool.end_handshake_of(peer, PeerHandshake::for_tests(public_node(1)));
+    let request = PeerEvent::Local(Box::new(LocalRequest::ClockMoved));
+    pool.events_sender.send(request).unwrap();
+
+    let first = pool.next_event(Instant::now() + FAILURE_WAIT_LIMIT);
+
+    assert!(matches!(first, Some(PeerEvent::Local(_))), "{first:?}");
+    assert!(pool.handshake_of(peer).is_some());
+    assert_eq!(pool.all_connected_peers(), [peer]);
+}
+
+/// A peer still saying who it is is not one to tell anything to.
+#[test]
+fn neutral_a_peer_whose_handshake_goes_on_is_not_noted() {
+    let mut pool = automatic_pool(ChainName::Regtest);
+    pool.register_silent_peer(public_node(1), ConnectionKind::OutboundFullRelay);
+
+    pool.note_who_just_connected();
+
+    assert_eq!(pool.all_connected_peers(), []);
 }

@@ -566,7 +566,7 @@ impl MempoolRuntime {
 
     /// Announces again, when it is time, the payments given to this node that no peer has asked for: the node may have
     /// been alone when they came, and the peers it has now were told nothing. Those who were are not told twice.
-    fn repeat_unheard_payments_when_due(&mut self) {
+    fn repeat_unheard_payments_when_due(&mut self, pool: &mut PeerPool) {
         let now = Instant::now();
         if now < self.next_repeat_at {
             return;
@@ -578,9 +578,19 @@ impl MempoolRuntime {
             unheard.extend(mempool.entry(&txid).map(|entry| entry.wtxid));
         }
         drop(mempool);
-        if !unheard.is_empty() {
-            self.relay.announce(&unheard);
+        self.announce_ours(&unheard, pool);
+    }
+
+    /// Announces the payments given to this node, to every peer that is connected. One may be since this turn began, and have had
+    /// answers already: whoever saw it there and then gave a payment expects it to be told, and this is the only time it is, but for
+    /// a repeat ten minutes later at the soonest.
+    fn announce_ours(&mut self, wtxids: &[Wtxid], pool: &mut PeerPool) {
+        if wtxids.is_empty() {
+            return;
         }
+        pool.note_who_just_connected();
+        self.sync_peers(pool);
+        self.relay.announce(wtxids);
     }
 
     /// One turn: what changes the mempool, unless somebody reads it, then the relay's sends, which only read it too.
@@ -588,7 +598,7 @@ impl MempoolRuntime {
         self.sync_peers(state.pool);
         self.private_retries.look_when_due();
         self.make_changes(state);
-        self.repeat_unheard_payments_when_due();
+        self.repeat_unheard_payments_when_due(state.pool);
         let shared = self.shared.clone();
         let mempool = shared.read_in_a_turn();
         let actions = self.relay.send_what_is_due(&reading_of(&mempool));
@@ -647,7 +657,7 @@ impl MempoolRuntime {
         if let Some(outcome) = outcome {
             self.end_payments_back(outcome);
         }
-        self.relay.announce(&to_announce);
+        self.announce_ours(&to_announce, state.pool);
         apply_actions(state.pool, actions);
     }
 

@@ -2398,9 +2398,7 @@ impl PeerPool {
             self.maintain();
             let remaining = deadline.saturating_duration_since(Instant::now());
             let slice = remaining.min(MAINTENANCE_INTERVAL);
-            self.event_turns.take_in(&self.events);
-            let next = self.event_turns.next();
-            match next.map_or_else(|| self.events.recv_timeout(slice), Ok) {
+            match self.await_event(slice) {
                 Ok(PeerEvent::InboundConnection(accepted)) => {
                     self.admit_inbound((*accepted).into());
                 }
@@ -2420,6 +2418,42 @@ impl PeerPool {
             if Instant::now() >= deadline {
                 return None;
             }
+        }
+    }
+
+    /// The next event, awaited for `patience` at most.
+    fn await_event(&mut self, patience: Duration) -> Result<PeerEvent, RecvTimeoutError> {
+        self.event_turns.take_in(&self.events);
+        if let Some(event) = self.event_turns.next() {
+            return Ok(event);
+        }
+        self.events.recv_timeout(patience)
+    }
+
+    /// Counts among the connected peers those whose handshake is over, though the event that says so still waits for its turn.
+    /// Their threads answer them already: what is told from now on to every peer must be told to them, or they never hear of it,
+    /// and whoever asks for the peers must find them.
+    pub(crate) fn note_who_just_connected(&mut self) {
+        self.event_turns.take_in(&self.events);
+        let mut turns = std::mem::take(&mut self.event_turns);
+        for introduction in turns.introductions_to_note() {
+            self.note_introduction(introduction);
+        }
+        self.event_turns = turns;
+    }
+
+    fn note_introduction(&mut self, event: &PeerEvent) {
+        match event {
+            PeerEvent::Connected {
+                peer,
+                address,
+                handshake,
+            } => self.record_dialled(*peer, *address, handshake),
+            PeerEvent::InboundConnected { peer, handshake } => {
+                self.record_connected(*peer, handshake);
+                self.make_room_for_transaction_relay(*peer, "version");
+            }
+            _ => {}
         }
     }
 
@@ -2640,15 +2674,6 @@ impl PeerPool {
     /// The pool's own bookkeeping of an event.
     fn observe(&mut self, event: &PeerEvent) {
         match event {
-            PeerEvent::Connected {
-                peer,
-                address,
-                handshake,
-            } => self.record_dialled(*peer, *address, handshake),
-            PeerEvent::InboundConnected { peer, handshake } => {
-                self.record_connected(*peer, handshake);
-                self.make_room_for_transaction_relay(*peer, "version");
-            }
             PeerEvent::ConnectionFailed { peer, error, reach } => {
                 self.record_failed_attempt(*peer, error, *reach);
             }
@@ -2683,6 +2708,13 @@ impl PeerPool {
                     running.announcements.prefers_headers = true;
                 }
             }
+            PeerEvent::Connected { peer, .. } | PeerEvent::InboundConnected { peer, .. } => {
+                if !self.event_turns.was_noted_early(*peer) {
+                    self.note_introduction(event);
+                }
+            }
+            // Whoever asks for the peers finds those that the node had answered before he asked.
+            PeerEvent::Local(_) => self.note_who_just_connected(),
             PeerEvent::Block { .. }
             | PeerEvent::BlocksNotFound { .. }
             | PeerEvent::CompactBlock { .. }
@@ -2694,8 +2726,7 @@ impl PeerPool {
             | PeerEvent::InboundConnection(_)
             | PeerEvent::I2p(_)
             // Its answer leaves once it is taken out ([`PeerPool::next_event`]).
-            | PeerEvent::PingInTurn { .. }
-            | PeerEvent::Local(_) => {}
+            | PeerEvent::PingInTurn { .. } => {}
         }
     }
 
@@ -3000,6 +3031,18 @@ impl PeerPool {
             running.is_connected = true;
         }
         peer
+    }
+
+    /// The handshake of `peer` ends as `handshake` says, and its event waits for its turn behind the others.
+    #[cfg(test)]
+    pub(crate) fn end_handshake_of(&self, peer: PeerId, handshake: PeerHandshake) {
+        let address = self.peers[&peer].address;
+        let connected = PeerEvent::Connected {
+            peer,
+            address,
+            handshake,
+        };
+        self.events_sender.send(connected).unwrap();
     }
 
     /// Counts `size_bytes` as received from `peer`, for the tests.

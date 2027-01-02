@@ -9,7 +9,9 @@ use crate::address_book::AddressBook;
 use crate::handshake::REQUIRED_PEER_SERVICES;
 use crate::mempool::package::PackageTransaction;
 use crate::mempool::room::{READERS_AWAITED_AFTER, ROOM_ASKED_AFTER};
-use crate::mempool::service::{Announcement, BroadcastOutcome, MempoolClient, mempool_channel};
+use crate::mempool::service::{
+    Announcement, BroadcastOutcome, MempoolClient, PendingSubmission, mempool_channel,
+};
 use crate::peer_pool::{CandidateOrder, PoolOptions};
 use crate::test_mempool::{
     FEE_SATS, TEST_COIN_VALUE_SATS, TestChain, bytes_of, confirmed_outpoint, spending,
@@ -96,6 +98,32 @@ impl Loop {
             pool: &mut self.pool,
         };
         self.runtime.make_changes(&mut state);
+    }
+
+    /// A peer at `place` whose handshake is over, which the loop has still to learn.
+    fn newcomer(&mut self, place: u8) -> PeerId {
+        let address = std::net::SocketAddr::from(([127, 0, 0, place], 18_444));
+        let kind = ConnectionKind::OutboundFullRelay;
+        let peer = self.pool.register_silent_peer(address, kind);
+        let handshake = PeerHandshake::for_tests(address);
+        self.pool.end_handshake_of(peer, handshake);
+        peer
+    }
+
+    /// `payment`, given by a command.
+    fn give(&self, payment: &Transaction, announcement: Announcement) -> PendingSubmission {
+        let package = PackageTransaction {
+            transaction: payment.clone(),
+            raw_bytes: bytes_of(payment),
+        };
+        let given = self.client.start_submission(package, None, announcement);
+        given.unwrap()
+    }
+
+    /// The payments that `peer` is told of at its next announcement.
+    fn waiting_for(&self, peer: PeerId) -> &[Wtxid] {
+        let known = self.runtime.relay().peers.get(&peer);
+        known.map_or(&[], |known| known.to_announce.as_slice())
     }
 
     fn held_count(&self) -> usize {
@@ -233,14 +261,7 @@ fn breaking_a_command_does_not_pass_the_payments_that_came_before_it() {
         node.receive(&spending(&[coin], &[TEST_COIN_VALUE_SATS - FEE_SATS]));
     }
     node.receive(parent);
-    let child = PackageTransaction {
-        transaction: child.clone(),
-        raw_bytes: bytes_of(child),
-    };
-    let given = node
-        .client
-        .start_submission(child, None, Announcement::ToNobody)
-        .unwrap();
+    let given = node.give(child, Announcement::ToNobody);
     drop(template);
     // More than one turn takes: the parent is still in line after the first.
     node.make_changes();
@@ -324,4 +345,51 @@ fn derived_commands_without_a_break_let_a_payment_through() {
     });
     println!("put off for {put_off_for:?} by commands without a break");
     assert!(put_off_for < READERS_AWAITED_AFTER * 3, "{put_off_for:?}");
+}
+
+/// The handshake of a peer ends while the loop is at something else, and its thread answers it from then on. The operator gives a
+/// payment before the loop comes to the peer: it is told of it all the same.
+#[test]
+fn breaking_a_payment_given_before_the_loop_has_met_a_new_peer_is_told_to_it() {
+    let mut node = Loop::new();
+    let newcomer = node.newcomer(2);
+    let payment = family().remove(0);
+    let wtxid = payment.identifiers().wtxid;
+
+    let given = node.give(&payment, Announcement::ToEveryPeer);
+    node.turn();
+
+    given.wait(READERS_AWAITED_AFTER).unwrap().unwrap();
+    assert_eq!(node.waiting_for(newcomer), [wtxid]);
+}
+
+/// The same for the payments announced again because nobody asked for them: the next time is ten minutes later.
+#[test]
+fn derived_a_payment_told_again_is_told_to_a_peer_that_the_loop_has_still_to_meet() {
+    let mut node = Loop::new();
+    let payment = family().remove(0);
+    let wtxid = payment.identifiers().wtxid;
+    let given = node.give(&payment, Announcement::ToEveryPeer);
+    node.turn();
+    given.wait(READERS_AWAITED_AFTER).unwrap().unwrap();
+
+    let newcomer = node.newcomer(2);
+    node.runtime.next_repeat_at = Instant::now();
+    node.turn();
+
+    assert_eq!(node.waiting_for(newcomer), [wtxid]);
+}
+
+/// A payment that the operator keeps for himself is told to nobody, newcomers included.
+#[test]
+fn neutral_a_payment_to_tell_nobody_of_is_not_told_to_a_new_peer() {
+    let mut node = Loop::new();
+    let newcomer = node.newcomer(2);
+
+    let given = node.give(&family().remove(0), Announcement::ToNobody);
+    node.turn();
+
+    given.wait(READERS_AWAITED_AFTER).unwrap().unwrap();
+    assert!(!node.runtime.relay().has_peer(newcomer));
+    assert_eq!(node.held_count(), 1);
 }

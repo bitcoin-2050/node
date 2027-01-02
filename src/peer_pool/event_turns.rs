@@ -2,7 +2,7 @@
 //! each peer has one event taken in its turn, and what is not a payment goes before those that are. The block waits for the
 //! payment being judged, and for no other.
 
-use std::collections::{HashMap, VecDeque};
+use std::collections::{HashMap, HashSet, VecDeque};
 use std::sync::mpsc::Receiver;
 
 use super::{PeerEvent, PeerId};
@@ -27,6 +27,8 @@ pub(super) struct EventTurns {
     next_peers: VecDeque<PeerId>,
     /// The requests of the interfaces, the verdicts of the other threads, the connections that come.
     of_the_node: VecDeque<PeerEvent>,
+    /// The peers whose introduction was noted before its turn.
+    noted_early: HashSet<PeerId>,
     last_turn: LastTurn,
     /// How many events went before the payment whose turn it is.
     passed_count: u32,
@@ -71,6 +73,26 @@ impl EventTurns {
         event
     }
 
+    /// What the peers that have just connected said of themselves, and that waits for its turn, each once: the events keep their
+    /// turns. A peer says it before anything else.
+    pub(super) fn introductions_to_note(&mut self) -> Vec<&PeerEvent> {
+        let mut introductions = Vec::new();
+        for peer in &self.next_peers {
+            let first = self.of_peers.get(peer).and_then(VecDeque::front);
+            if let Some(introduction) = first.filter(|event| is_an_introduction(event))
+                && self.noted_early.insert(*peer)
+            {
+                introductions.push(introduction);
+            }
+        }
+        introductions
+    }
+
+    /// Whether the introduction of `peer`, whose turn has come, was among [`EventTurns::introductions_to_note`] before.
+    pub(super) fn was_noted_early(&mut self, peer: PeerId) -> bool {
+        self.noted_early.remove(&peer)
+    }
+
     /// The peer whose turn it is: the first in line, unless it has a payment to give and another has something else.
     fn next_peer(&mut self) -> Option<PeerId> {
         let has_a_payment = |peer: &PeerId| {
@@ -108,6 +130,14 @@ fn is_a_payment(event: &PeerEvent) -> bool {
             message: TransactionRelayMessage::Transaction(_),
             ..
         }
+    )
+}
+
+/// Whether `event` says that the handshake of a peer is over.
+fn is_an_introduction(event: &PeerEvent) -> bool {
+    matches!(
+        event,
+        PeerEvent::Connected { .. } | PeerEvent::InboundConnected { .. }
     )
 }
 
