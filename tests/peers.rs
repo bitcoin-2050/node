@@ -17,8 +17,8 @@ use bitcoin2050_p2p::constants::MAX_HEADERS_PER_MESSAGE;
 use bitcoin2050_primitives::{BlockHash, Hash256};
 use bitcoin2050_validation::ScriptVerifier;
 use support::{
-    Moment, PeerBehaviour, PeerRecord, RaceInOrder, RegtestChain, expected_coins,
-    regtest_request_from_peers, serve, serve_together, synced_coins, test_options,
+    AskedFor, ConnectedInOrder, Moment, PeerBehaviour, PeerRecord, RaceInOrder, RegtestChain,
+    expected_coins, regtest_request_from_peers, serve, serve_together, synced_coins, test_options,
 };
 
 /// Syncs `chain` up to `tip` from one test peer per behaviour, offered in that order; the first may
@@ -527,10 +527,12 @@ fn breaking_message_ends_of_another_chain_are_not_asked_for() {
 #[test]
 fn breaking_a_racers_bad_header_costs_the_racer_its_place_and_not_the_peer_asked() {
     let chain = RegtestChain::with_spends();
-    let (liar, _liar_served) = serve(&chain, PeerBehaviour::EndsItsHeadersThenLies(10));
+    let order = ConnectedInOrder::once_the_first_is_asked_for(AskedFor::Headers);
+    let lies = PeerBehaviour::EndsItsHeadersThenLies(10);
+    let (liar, _liar_served) = serve(&chain, lies.first_of(order));
     // Later than the time a longer answer is awaited: the liar's end is believed first.
-    let slow = PeerBehaviour::LateAndSlowOnHeaders(Duration::from_millis(2_500));
-    let (honest, _honest_served) = serve(&chain, slow);
+    let slow = PeerBehaviour::SlowOnHeaders(Duration::from_millis(2_500));
+    let (honest, _honest_served) = serve(&chain, slow.second_of(order));
     let mut request = regtest_request_from_peers(vec![liar, honest], chain.tip());
     request.target = SyncTarget::BestChain;
 
@@ -554,11 +556,10 @@ fn breaking_a_short_answer_does_not_start_the_first_pass_again() {
     chain.mine_empty_blocks(BLOCKS);
     let lagging = chain.first_blocks(2_010);
     // The first to be asked, and the other one connected by its answer.
+    let order = ConnectedInOrder::once_the_first_is_asked_for(AskedFor::Headers);
     let behaviours = [
-        PeerBehaviour::SlowOnFirstHeaders(Duration::from_secs(1)),
-        PeerBehaviour::LateHandshake {
-            announces_tip: false,
-        },
+        PeerBehaviour::SlowOnFirstHeaders(Duration::from_secs(1)).first_of(order),
+        PeerBehaviour::Honest.second_of(order),
     ];
     let mut options = test_options(2);
     // Every regtest header proves a work of 2: only the second peer's chain reaches it.

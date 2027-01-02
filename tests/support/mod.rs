@@ -539,9 +539,39 @@ impl RaceInOrder {
     }
 }
 
+/// What a peer is asked for.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum AskedFor {
+    Headers,
+    Blocks,
+}
+
+/// Two peers that the node is connected to one after the other, whatever the speed of the machine: the second introduces itself once
+/// the first was asked for something, and the first gives it once the second is connected.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) struct ConnectedInOrder {
+    first_is_asked_for: AskedFor,
+    first_is_asked: Moment,
+    second_is_connected: Moment,
+}
+
+impl ConnectedInOrder {
+    pub(crate) fn once_the_first_is_asked_for(asked_for: AskedFor) -> ConnectedInOrder {
+        ConnectedInOrder {
+            first_is_asked_for: asked_for,
+            first_is_asked: Moment::to_come(),
+            second_is_connected: Moment::to_come(),
+        }
+    }
+}
+
 /// How the test peer behaves.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum PeerBehaviour {
+    /// The first of two peers, and what it does ([`PeerBehaviour::first_of`]).
+    FirstOf(ConnectedInOrder, &'static PeerBehaviour),
+    /// The second of them, and what it does ([`PeerBehaviour::second_of`]).
+    SecondOf(ConnectedInOrder, &'static PeerBehaviour),
     /// Closes the connection when asked for the headers after this height, and tells it.
     LeavesWhenAskedAfter(u32, Moment),
     /// Answers no `getheaders` before the other peer left, then each of them.
@@ -595,9 +625,6 @@ pub(crate) enum PeerBehaviour {
     SlowOnFirstHeaders(Duration),
     /// Answers its first `getheaders` at once, and each of the others after this delay.
     SlowAfterFirstHeaders(Duration),
-    /// Connects after the others, as [`PeerBehaviour::LateHandshake`], then answers each
-    /// `getheaders` after this delay.
-    LateAndSlowOnHeaders(Duration),
     /// Answers its first `getheaders` after this delay, then closes the connection.
     ClosesAfterSlowHeaders(Duration),
     /// Answers our `version` after [`LATE_HANDSHAKE_DELAY`], so that it connects after the others;
@@ -644,6 +671,18 @@ pub(crate) enum PeerBehaviour {
     /// Honest with blocks, and answers BIP-455's `getbspent` as `SpentCoinsAnswers` says: a
     /// `SwiftSync` server.
     ServesSpentCoins(SpentCoinsAnswers),
+}
+
+impl PeerBehaviour {
+    /// The same, of the first of two peers that connect in `order`.
+    pub(crate) fn first_of(self, order: ConnectedInOrder) -> PeerBehaviour {
+        PeerBehaviour::FirstOf(order, Box::leak(Box::new(self)))
+    }
+
+    /// The same, of the second one.
+    pub(crate) fn second_of(self, order: ConnectedInOrder) -> PeerBehaviour {
+        PeerBehaviour::SecondOf(order, Box::leak(Box::new(self)))
+    }
 }
 
 /// The answer that a [`PeerBehaviour::FloodsWithOneBlock`] peer never gives.
@@ -920,6 +959,15 @@ pub(crate) fn serve_switching(
     first: &RegtestChain,
     second: &RegtestChain,
 ) -> (SocketAddr, ServedPeer) {
+    serve_switching_as(PeerBehaviour::Honest, first, second)
+}
+
+/// [`serve_switching`], of a peer that does what `behaviour` says.
+pub(crate) fn serve_switching_as(
+    behaviour: PeerBehaviour,
+    first: &RegtestChain,
+    second: &RegtestChain,
+) -> (SocketAddr, ServedPeer) {
     let listener = TcpListener::bind(("127.0.0.1", 0)).unwrap();
     let address = listener.local_addr().unwrap();
     let first_blocks = first.block_bytes();
@@ -929,7 +977,7 @@ pub(crate) fn serve_switching(
     };
     let handle = thread::spawn(move || {
         let (stream, _) = listener.accept().unwrap();
-        let mut peer = TestPeer::new(stream, first_blocks, PeerBehaviour::Honest);
+        let mut peer = TestPeer::new(stream, first_blocks, behaviour);
         peer.switch = Some(switch);
         peer.run()
     });
@@ -980,12 +1028,20 @@ struct TestPeer {
     gives_once_all_are_asked: Option<std::sync::Arc<PeersAsked>>,
     /// The heights of the blocks that it leaves unanswered, however often they are asked.
     kept_heights: Vec<u32>,
+    /// The order in which it connects with another, when it is the first of the two, or the second.
+    first_of: Option<ConnectedInOrder>,
+    second_of: Option<ConnectedInOrder>,
 }
 
 static NEXT_PING_NONCE: AtomicUsize = AtomicUsize::new(1);
 
 impl TestPeer {
     fn new(stream: TcpStream, blocks: Vec<Vec<u8>>, behaviour: PeerBehaviour) -> TestPeer {
+        let (behaviour, first_of, second_of) = match behaviour {
+            PeerBehaviour::FirstOf(order, its_own) => (*its_own, Some(order), None),
+            PeerBehaviour::SecondOf(order, its_own) => (*its_own, None, Some(order)),
+            its_own => (its_own, None, None),
+        };
         let network = match behaviour {
             PeerBehaviour::OtherNetwork(network) => network,
             _ => Network::Regtest,
@@ -1011,6 +1067,8 @@ impl TestPeer {
             unanswered_getheaders: None,
             gives_once_all_are_asked: None,
             kept_heights: Vec::new(),
+            first_of,
+            second_of,
         }
     }
 
@@ -1099,14 +1157,16 @@ impl TestPeer {
     /// when its behaviour says so.
     fn answer_version(&mut self, our_version: VersionMessage) {
         self.record.our_version = Some(our_version);
-        if let PeerBehaviour::LateHandshake { .. }
-        | PeerBehaviour::LateAndSlowOnHeaders(_)
-        | PeerBehaviour::BehindInTheRace(_) = self.behaviour
+        if let PeerBehaviour::LateHandshake { .. } | PeerBehaviour::BehindInTheRace(_) =
+            self.behaviour
         {
             thread::sleep(LATE_HANDSHAKE_DELAY);
         }
         if let PeerBehaviour::ConnectsOnce(moment) = self.behaviour {
             moment.wait();
+        }
+        if let Some(order) = self.second_of {
+            order.first_is_asked.wait();
         }
         self.send(&NetworkMessage::Version(self.version_message()));
         self.send(&NetworkMessage::WtxidRelay);
@@ -1124,6 +1184,10 @@ impl TestPeer {
         let Ok(message) = NetworkMessage::decode(frame) else {
             return;
         };
+        // The node pings a peer once their introductions are over.
+        if let (Some(order), NetworkMessage::Ping(_)) = (self.second_of, &message) {
+            order.second_is_connected.tell();
+        }
         match message {
             NetworkMessage::Version(our_version) => self.answer_version(our_version),
             NetworkMessage::GetHeaders(request) => {
@@ -1188,9 +1252,9 @@ impl TestPeer {
     fn wait_before_headers(&self, request: &GetHeadersMessage) {
         let is_first_answer = self.record.sent_header_count == 0;
         match self.behaviour {
-            PeerBehaviour::SlowOnHeaders(delay)
-            | PeerBehaviour::LateAndSlowOnHeaders(delay)
-            | PeerBehaviour::ClosesAfterSlowHeaders(delay) => thread::sleep(delay),
+            PeerBehaviour::SlowOnHeaders(delay) | PeerBehaviour::ClosesAfterSlowHeaders(delay) => {
+                thread::sleep(delay);
+            }
             PeerBehaviour::SlowOnFirstHeaders(delay) if is_first_answer => thread::sleep(delay),
             PeerBehaviour::SlowAfterFirstHeaders(delay) if !is_first_answer => {
                 thread::sleep(delay);
@@ -1250,8 +1314,19 @@ impl TestPeer {
         true
     }
 
+    /// The first of two peers, asked for what the second waits for, gives nothing before that one is connected.
+    fn let_the_second_connect(&self, asked_for: AskedFor) {
+        if let Some(order) = self.first_of
+            && order.first_is_asked_for == asked_for
+        {
+            order.first_is_asked.tell();
+            order.second_is_connected.wait();
+        }
+    }
+
     /// The headers after the first locator hash it knows, up to the stop hash or 2,000.
     fn answer_getheaders(&mut self, request: &GetHeadersMessage) {
+        self.let_the_second_connect(AskedFor::Headers);
         self.wait_before_headers(request);
         let asks_after_switch_point = self
             .switch
@@ -1502,6 +1577,7 @@ impl TestPeer {
     }
 
     fn answer_getdata(&mut self, request: &InventoryList) {
+        self.let_the_second_connect(AskedFor::Blocks);
         if let Some(all) = self.gives_once_all_are_asked.take() {
             all.wait_for_all();
         }

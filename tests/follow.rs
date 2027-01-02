@@ -20,8 +20,9 @@ use bitcoin2050_block_files::NetworkMagic;
 use bitcoin2050_validation::ScriptVerifier;
 use bitcoin2050_validation::chain::ChainTip;
 use support::{
-    CoinbaseClaim, FEE_SATS, PeerBehaviour, RegtestChain, SUBSIDY_SATS, TestDirectory,
-    anyone_can_spend, expected_coins, serve, serve_switching, spend, synced_coins, test_options,
+    AskedFor, CoinbaseClaim, ConnectedInOrder, FEE_SATS, PeerBehaviour, RegtestChain, SUBSIDY_SATS,
+    TestDirectory, anyone_can_spend, expected_coins, serve, serve_switching, serve_switching_as,
+    spend, synced_coins, test_options,
 };
 
 /// How long a test waits for the tip it expects: far more than a loaded machine needs.
@@ -560,12 +561,21 @@ fn derived_the_peer_first_with_a_heavier_header_is_noted_as_announcing_it() {
     let (_, old_branch, new_branch) = competing_branches(1);
     let directory = TestDirectory::new("follow-announcement-time");
 
-    let (report, addresses) = follow_until(
-        &[(&old_branch, None), (&old_branch, Some(&new_branch))],
-        &persistence_in(&directory),
-        new_branch.tip(),
-        0,
-    );
+    // The one that stays is connected too when the other one switches.
+    let order = ConnectedInOrder::once_the_first_is_asked_for(AskedFor::Headers);
+    let stays = PeerBehaviour::Honest.first_of(order);
+    let switches = PeerBehaviour::Honest.second_of(order);
+    let (staying, staying_peer) = serve(&old_branch, stays);
+    let (switching, switching_peer) = serve_switching_as(switches, &old_branch, &new_branch);
+    let addresses = [staying, switching];
+    let tip_reached = FollowUntil::TipReached {
+        tip: new_branch.tip(),
+        refused_at_least: 0,
+        within: FOLLOW_WITHIN,
+    };
+    let report = follow_among(&addresses, &persistence_in(&directory), tip_reached);
+    staying_peer.join();
+    switching_peer.join();
 
     let announcement_of = |address: SocketAddr| {
         report

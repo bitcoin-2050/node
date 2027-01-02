@@ -16,7 +16,10 @@ use std::time::Duration;
 use daemon::Daemon;
 use serde_json::{Value, json};
 use support::rpc_client;
-use support::{CoinbaseClaim, PeerBehaviour, RegtestChain, ServedPeers, serve_connections};
+use support::{
+    AskedFor, CoinbaseClaim, ConnectedInOrder, PeerBehaviour, RegtestChain, ServedPeers,
+    serve_connections,
+};
 
 /// The blocks that every chain of these tests begins with, the last ones with payments.
 const COMMON_HEIGHT: u32 = 103;
@@ -158,14 +161,14 @@ fn inverse_the_chain_of_the_next_peer_is_followed_from_the_block_where_it_forks(
 #[test]
 fn derived_the_sync_goes_on_with_a_peer_that_is_far_ahead() {
     const BLOCKS_AHEAD: u32 = 1_100;
-    // The wrong chain comes in more time than the other peer takes to connect.
+    // The node is on its way along the wrong chain when the other peer connects, which it does before the first block comes.
+    let order = ConnectedInOrder::once_the_first_is_asked_for(AskedFor::Blocks);
     let gives_slowly = PeerBehaviour::SlowLine {
         bytes_per_piece: 50,
         pause: Duration::from_millis(3),
-    };
-    let connects_after_it = PeerBehaviour::LateHandshake {
-        announces_tip: false,
-    };
+    }
+    .first_of(order);
+    let connects_after_it = PeerBehaviour::Honest.second_of(order);
     let wrong_chain = chain_with_an_invalid_block();
     let mut right_chain = common_chain();
     right_chain.mine_empty_blocks(BLOCKS_AHEAD);
