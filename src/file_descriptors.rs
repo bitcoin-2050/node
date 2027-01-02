@@ -2,7 +2,7 @@
 
 use std::fmt;
 
-use crate::rpc::server::MOST_CONNECTIONS_WITHOUT_A_PLACE;
+use crate::rpc::server::{MOST_CONNECTIONS_WITHOUT_A_PLACE, more_files_of_the_strangers};
 
 /// The open files the node keeps for itself: its data, its log and its state.
 pub const MIN_FILE_DESCRIPTORS: u64 = 151;
@@ -77,15 +77,19 @@ impl DescriptorNeeds {
         self.total().saturating_add(COIN_FILES)
     }
 
-    /// What the node asks the system for while it serves the RPC: also the sockets of the clients that wait for a place, and the second handle of each
-    /// one that has a place. A crowd of them then takes no file of the coins.
+    /// What the node asks the system for while it serves the RPC: also the sockets of the clients that wait for a place, those of the strangers, who have as
+    /// many places as the clients with a password, and the second handle of each one that has a place. A crowd of them then takes no file of the coins.
     #[must_use]
     pub fn total_with_an_rpc_crowd(&self) -> u64 {
         let crowd = match self.rpc_server {
             RpcServer::Off => 0,
-            RpcServer::Serving => u64::try_from(MOST_CONNECTIONS_WITHOUT_A_PLACE)
-                .unwrap_or(u64::MAX)
-                .saturating_add(self.rpc_client_count),
+            RpcServer::Serving => {
+                let place_count = usize::try_from(self.rpc_client_count).unwrap_or(usize::MAX);
+                let more_files = more_files_of_the_strangers(place_count);
+                u64::try_from(MOST_CONNECTIONS_WITHOUT_A_PLACE.saturating_add(more_files))
+                    .unwrap_or(u64::MAX)
+                    .saturating_add(self.rpc_client_count)
+            }
         };
         self.total_with_coin_files().saturating_add(crowd)
     }
@@ -448,6 +452,27 @@ mod tests {
             903 + crowd + DEFAULT_MAX_HTTP_CONNECTIONS
         );
         assert_eq!(off.total_with_an_rpc_crowd(), off.total_with_coin_files());
+    }
+
+    /// The strangers have as many places as the operator gives to those who have a password. Each takes two files, as theirs do beside the one that is
+    /// counted with the connections.
+    #[test]
+    fn derived_the_places_of_the_strangers_are_asked_for_too() {
+        // 128 newcomers, 64 who wait for a place, 32 who leave, 32 back from the waiting room, the 256 of that room and as many on their way in.
+        const WITHOUT_ANY_PLACE: u64 = 768;
+        const FILES_OF_A_PLACE: u64 = 3;
+        for rpc_client_count in [DEFAULT_MAX_HTTP_CONNECTIONS, 64, 1_000] {
+            let needs = DescriptorNeeds {
+                rpc_client_count,
+                ..needs(125, RpcServer::Serving)
+            };
+
+            let asked_for_the_crowd =
+                needs.total_with_an_rpc_crowd() - needs.total_with_coin_files();
+
+            let expected = WITHOUT_ANY_PLACE + FILES_OF_A_PLACE * rpc_client_count;
+            assert_eq!(asked_for_the_crowd, expected);
+        }
     }
 
     /// Raising toward what is already allowed changes nothing, and a raised limit is never below

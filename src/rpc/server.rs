@@ -9,7 +9,7 @@ use std::sync::{Arc, Condvar, Mutex, MutexGuard, PoisonError};
 use std::thread::{self, JoinHandle};
 use std::time::{Duration, SystemTime};
 
-use bitcoin2050_p2p::connection::close_once_read;
+use bitcoin2050_p2p::connection::{close_both_sides, close_once_read};
 use bitcoin2050_timed_stream::TimedReader;
 use serde_json::Value;
 use zeroize::Zeroize;
@@ -33,8 +33,8 @@ use super::protocol::{
 use super::raw_transaction::repeated_output_text;
 use super::table::MethodTable;
 use super::waiting_room::{
-    Asking, Attendant, Heard, MAX_BODY_BYTES_BEFORE_A_PASSWORD, MOST_WAITING, Visitor, WaitingRoom,
-    most_waiting_within,
+    Asking, Attendant, Heard, MAX_BODY_BYTES_BEFORE_A_PASSWORD, MOST_OPEN_FOR_THE_ROOM, Visitor,
+    WaitingRoom, most_waiting_within,
 };
 use crate::accept_failures::{ACCEPT_FAILURE_PAUSE, AcceptFailures};
 use crate::clock::Instant;
@@ -53,14 +53,32 @@ pub const DEFAULT_SILENCE_LIMIT: SilenceLimit = SilenceLimit::After(Duration::fr
 /// Connections served at once ([`super::places`]), unless the operator says otherwise. The single I/O thread has no such bound; the
 /// node's thread per connection does, so that a flood of connections cannot exhaust threads.
 pub const DEFAULT_CONNECTION_COUNT: usize = 16;
-/// The threads of connections beside those served: of the newcomers that did not speak yet or wait for a place, and of those that close.
-const THREADS_WITHOUT_A_PLACE: usize = 128;
+/// The threads of those who did not finish asking yet, or who wait with a password. The callers without one, and those who leave, have threads of their own
+/// below: however many they are, a newcomer finds one of these.
+const THREADS_OF_THE_NEWCOMERS: usize = 128;
+/// The callers without a password who wait while others read their answers. One more is told to come back: they would take every thread otherwise.
+const MOST_WAITING_FOR_AN_ANSWER: usize = 64;
+/// The threads that wait at once until a client has read its last answer. One more closes its connection at once: whoever never closes his would take them all.
+const THREADS_OF_THE_LAST_ANSWERS: usize = 32;
+/// The threads of connections beside those of the places for a password, where the strangers have as many places as by default.
+const THREADS_WITHOUT_A_PLACE: usize = THREADS_OF_THE_NEWCOMERS
+    + MOST_WAITING_FOR_AN_ANSWER
+    + THREADS_OF_THE_LAST_ANSWERS
+    + DEFAULT_CONNECTION_COUNT;
 /// The threads more for those who asked for something whole from the waiting room: a flood of newcomers does not take theirs.
 const THREADS_OF_THE_HEARD: usize = 32;
-/// The connections open at most beside those served, each with an open file of its own.
-pub const MOST_CONNECTIONS_WITHOUT_A_PLACE: usize =
-    THREADS_WITHOUT_A_PLACE + THREADS_OF_THE_HEARD + MOST_WAITING;
-/// The callers that the system keeps until the server takes them, or as many as it allows: its own bound on Linux.
+/// The files open at most for the connections beside those served with a password, where the strangers have as many places as by default: one for each, and
+/// the second handle of each stranger who has a place.
+pub const MOST_CONNECTIONS_WITHOUT_A_PLACE: usize = THREADS_WITHOUT_A_PLACE
+    + THREADS_OF_THE_HEARD
+    + MOST_OPEN_FOR_THE_ROOM
+    + DEFAULT_CONNECTION_COUNT;
+/// The files of one stranger who has a place: his connection, and the second handle that closes it from another thread.
+const FILES_OF_A_STRANGER_IN_PLACE: usize = 2;
+/// How long one who is told that no place was free may leave it unread: nobody would take his thread back.
+const TIME_TO_TAKE_A_REFUSAL: Duration = Duration::from_secs(1);
+/// The callers that the system keeps until the server takes them, or as many as it allows: its own bound on Linux, 128 on macOS, and on Windows what the
+/// standard library asked for, since a second call changes nothing there.
 const CALLERS_AT_THE_DOOR: i32 = 4_096;
 /// How often a new client, when there is no more thread, looks whether the server stops: one ends before long otherwise, and he waits for it.
 const WAIT_FOR_A_THREAD: Duration = Duration::from_secs(2);
@@ -152,6 +170,26 @@ impl ServerSettings {
             rest,
         }
     }
+
+    /// The connections served at once with a password, and as many without one.
+    fn place_count(&self) -> usize {
+        self.connection_count.max(1)
+    }
+
+    fn places_without_a_password(&self) -> ConnectionPlaces {
+        ConnectionPlaces::where_answers_are_read(self.place_count(), MOST_WAITING_FOR_AN_ANSWER)
+    }
+}
+
+/// The files that the strangers open at most past [`MOST_CONNECTIONS_WITHOUT_A_PLACE`], where they have `place_count` places.
+#[must_use]
+pub const fn more_files_of_the_strangers(place_count: usize) -> usize {
+    places_past_the_default(place_count).saturating_mul(FILES_OF_A_STRANGER_IN_PLACE)
+}
+
+/// The places of the strangers that [`THREADS_WITHOUT_A_PLACE`] does not count.
+const fn places_past_the_default(place_count: usize) -> usize {
+    place_count.saturating_sub(DEFAULT_CONNECTION_COUNT)
 }
 
 /// What every worker reads.
@@ -167,6 +205,10 @@ struct Shared {
     /// Told when one of them ends.
     thread_ended: (Mutex<()>, Condvar),
     places: ConnectionPlaces,
+    /// Those of the callers who give no password: they keep nobody else waiting, and nobody cuts their answers.
+    places_without_a_password: ConnectionPlaces,
+    /// The threads that wait until a client has read its last answer.
+    closing_threads: AtomicUsize,
     /// Where those wait who have not finished asking, when they are many.
     waiting_room: WaitingRoom,
     guesses: Guesses,
@@ -177,14 +219,17 @@ struct Shared {
 }
 
 impl Shared {
-    /// The connections served at once.
-    fn place_count(&self) -> usize {
-        self.settings.connection_count.max(1)
-    }
-
     /// Whether the connections have more threads than places: those who have not finished asking then give theirs back.
     fn is_crowded(&self) -> bool {
-        self.connection_threads.load(Ordering::Acquire) > self.place_count()
+        self.connection_threads.load(Ordering::Acquire) > self.settings.place_count()
+    }
+
+    /// The threads at most of the connections that do not come from the waiting room.
+    fn most_threads(&self) -> usize {
+        let place_count = self.settings.place_count();
+        place_count
+            .saturating_add(THREADS_WITHOUT_A_PLACE)
+            .saturating_add(places_past_the_default(place_count))
     }
 }
 
@@ -400,7 +445,9 @@ impl BoundRpc {
             is_stopping: AtomicBool::new(false),
             connection_threads: AtomicUsize::new(0),
             thread_ended: (Mutex::new(()), Condvar::new()),
-            places: ConnectionPlaces::new(settings.connection_count.max(1)),
+            places: ConnectionPlaces::new(settings.place_count()),
+            places_without_a_password: settings.places_without_a_password(),
+            closing_threads: AtomicUsize::new(0),
             waiting_room,
             guesses: Guesses::slowed_by(WRONG_PASSWORD_PAUSE),
             accept_failures: AcceptFailures::new(RPC_LISTENER_NAME),
@@ -560,16 +607,12 @@ impl RunningConnection {
     /// Counts one more. When there are as many as may be, waits for one to end: a client who is closed unread may be the owner, and those who come after
     /// him wait in the queue of the system meanwhile. `None` when none ended in time.
     fn counted(shared: &Arc<Shared>) -> Option<RunningConnection> {
-        let most_threads = shared.place_count().saturating_add(THREADS_WITHOUT_A_PLACE);
-        RunningConnection::counted_within(shared, most_threads, WAIT_FOR_A_THREAD)
+        RunningConnection::counted_within(shared, shared.most_threads(), WAIT_FOR_A_THREAD)
     }
 
     /// Counts one more for a client that has asked for something whole, if there is one at once.
     fn counted_for_the_heard(shared: &Arc<Shared>) -> Option<RunningConnection> {
-        let most_threads = shared
-            .place_count()
-            .saturating_add(THREADS_WITHOUT_A_PLACE)
-            .saturating_add(THREADS_OF_THE_HEARD);
+        let most_threads = shared.most_threads().saturating_add(THREADS_OF_THE_HEARD);
         RunningConnection::counted_within(shared, most_threads, Duration::ZERO)
     }
 
@@ -595,19 +638,23 @@ impl RunningConnection {
         })
     }
 
-    /// Counts it out while there are more threads than places, one at a time so that as many stay as there are places. Given back otherwise.
-    fn end_in_a_crowd(mut self) -> Result<Arc<Shared>, RunningConnection> {
+    /// Has `visitor` wait elsewhere and counts his thread out, while there are more threads than places: one at a time, so that as many stay as there are
+    /// places. Both are given back otherwise, or when too many are on their way to the waiting room.
+    fn end_in_a_crowd(mut self, visitor: Visitor) -> Result<(), (RunningConnection, Box<Visitor>)> {
         let shared = Arc::clone(&self.shared);
         let (lock, thread_ended) = &shared.thread_ended;
         let alone = lock.lock().unwrap_or_else(PoisonError::into_inner);
         if !shared.is_crowded() {
-            return Err(self);
+            return Err((self, Box::new(visitor)));
+        }
+        if let Err(visitor) = shared.waiting_room.let_in_at_once(visitor) {
+            return Err((self, visitor));
         }
         shared.connection_threads.fetch_sub(1, Ordering::AcqRel);
         self.is_counted = false;
         drop(alone);
         thread_ended.notify_one();
-        Ok(shared)
+        Ok(())
     }
 }
 
@@ -766,21 +813,30 @@ fn serve_connection(mut visitor: Visitor, mut running: RunningConnection) {
         next_step = match next_step {
             NextStep::Listen => listen_to(&mut visitor, &running.shared, &mut chunk),
             NextStep::Answer => answer_in_turn(&mut visitor, &running.shared, &mut chunk),
-            NextStep::LeaveTheThread => match running.end_in_a_crowd() {
-                Ok(shared) => {
-                    shared.waiting_room.let_in(visitor);
-                    return;
-                }
-                Err(still_running) => {
+            NextStep::LeaveTheThread => match running.end_in_a_crowd(visitor) {
+                Ok(()) => return,
+                Err((still_running, still_here)) => {
                     running = still_running;
+                    visitor = *still_here;
                     NextStep::Listen
                 }
             },
             NextStep::Close => break,
         };
     }
+    close_after_the_last_answer(&visitor.stream, &running.shared);
+}
+
+fn close_after_the_last_answer(stream: &TcpStream, shared: &Shared) {
+    let closing_before = shared.closing_threads.fetch_add(1, Ordering::AcqRel);
+    let closed = if closing_before < THREADS_OF_THE_LAST_ANSWERS {
+        close_once_read(stream)
+    } else {
+        close_both_sides(stream)
+    };
     // The client may have closed first.
-    close_once_read(&visitor.stream).ok();
+    closed.ok();
+    shared.closing_threads.fetch_sub(1, Ordering::AcqRel);
 }
 
 /// Listens to a client without a place until it has asked for something, or others need its thread.
@@ -813,10 +869,18 @@ fn listen_to(visitor: &mut Visitor, shared: &Shared, chunk: &mut [u8]) -> NextSt
 
 /// Answers what the client asked, once it has a place.
 fn answer_in_turn(visitor: &mut Visitor, shared: &Shared, chunk: &mut [u8]) -> NextStep {
-    let patience = shared.settings.silence_limit.of_a_socket();
-    let place = match shared.places.enter_in_turn(&visitor.stream, patience) {
+    let (places, patience) = if visitor.asking.gives_a_password() {
+        let patience = shared.settings.silence_limit.of_a_socket();
+        (&shared.places, patience)
+    } else {
+        (&shared.places_without_a_password, None)
+    };
+    let place = match places.enter_in_turn(&visitor.stream, patience) {
         Ok(Some(place)) => place,
-        Ok(None) => return NextStep::Close,
+        Ok(None) => {
+            tell_that_no_place_was_free(visitor);
+            return NextStep::Close;
+        }
         Err(refusal) => {
             crate::log_debug!(
                 LogCategory::Http,
@@ -826,6 +890,21 @@ fn answer_in_turn(visitor: &mut Visitor, shared: &Shared, chunk: &mut [u8]) -> N
         }
     };
     answer_requests(&visitor.stream, &mut visitor.asking, shared, &place, chunk)
+}
+
+/// The call was not begun: whoever made it may make it again.
+fn tell_that_no_place_was_free(visitor: &Visitor) {
+    let mut stream = &visitor.stream;
+    let reply =
+        HttpReply::no_store_error(HttpStatus::ServiceUnavailable, "Work queue depth exceeded");
+    let connection = RequestConnection::closing(visitor.asking.version());
+    let (bytes, _after) = serialize_reply(&reply, connection, SystemTime::now());
+    log_reply(stream, reply.status, bytes.len());
+    // Whoever left, or reads nothing, misses nothing.
+    stream
+        .set_write_timeout(Some(TIME_TO_TAKE_A_REFUSAL))
+        .and_then(|()| stream.write_all(&bytes))
+        .ok();
 }
 
 /// Writes the replies to the requests of one connection, and reads the next ones of a known user, until the client closes, a reply
@@ -889,8 +968,10 @@ struct ClientInPlace<'connection> {
 }
 
 impl ClientInPlace<'_> {
-    /// Waits for what comes next, and tells how many bytes of `chunk` it is. Whoever takes the place closes the connection from another thread, and Windows does not tell the one that reads: it looks by
-    /// itself. Left there until the client had been silent for too long, the threads of strangers would be all that the server has, and the owner would wait.
+    /// Waits for what comes next, and tells how many bytes of `chunk` it is.
+    ///
+    /// Whoever takes the place closes the connection from another thread, and Windows does not tell the one that reads: it looks by itself. Left there until
+    /// the client had been silent for too long, the threads of strangers would be all that the server has, and the owner would wait.
     ///
     /// # Errors
     ///
@@ -962,8 +1043,10 @@ fn check_the_password(
         let look = || shared.credentials.check(password);
         match shared.guesses.look_at_one(from, look) {
             Ok(verdict) => {
-                if let AuthVerdict::Authorized { .. } = verdict {
-                    place.keep();
+                match verdict {
+                    AuthVerdict::Authorized { .. } => place.keep(),
+                    // What asks for no password is answered all the same: a crowd that gives wrong ones there would hold every place for a while each.
+                    AuthVerdict::Refused | AuthVerdict::Missing => place.refuse(),
                 }
                 return Some(verdict);
             }
@@ -1715,6 +1798,234 @@ mod tests {
             (threads(), are_open),
             (DEFAULT_CONNECTION_COUNT, most_silent)
         );
+        server.stop();
+    }
+
+    /// Strangers who are answered, then never close: a second is left to each to read, and not to all of them one after the other.
+    #[test]
+    fn breaking_strangers_who_never_close_keep_nobody_out() {
+        const STRANGERS: usize = 1_000;
+        const SOON: Duration = Duration::from_secs(3);
+        for last_request in ["no request\r\n\r\n", "GET /none HTTP/1.0\r\n\r\n"] {
+            crate::test_open_files::make_room_for_many_files();
+            let server = started_server();
+            let strangers: Vec<_> = (0..STRANGERS)
+                .map(|_| {
+                    let mut stranger = TcpStream::connect(server.local_address()).unwrap();
+                    stranger.write_all(last_request.as_bytes()).unwrap();
+                    stranger
+                })
+                .collect();
+            let body = r#"{"method":"uptime"}"#;
+            let call = format!("{}{body}", call_head("pass", body.len()));
+            let asked_at = Instant::now();
+            let mut owner = TcpStream::connect(server.local_address()).unwrap();
+            owner.set_read_timeout(Some(STOP_WAIT)).unwrap();
+            owner.write_all(call.as_bytes()).unwrap();
+
+            let mut answer = [0_u8; 12];
+            owner.read_exact(&mut answer).unwrap();
+
+            assert_eq!(&answer, b"HTTP/1.1 200");
+            assert!(asked_at.elapsed() < SOON, "{:?}", asked_at.elapsed());
+            drop(strangers);
+            server.stop();
+        }
+    }
+
+    /// A client has a second to read its last answer; past the threads that wait for that, one more has none, and its thread goes to somebody else.
+    #[test]
+    fn breaking_past_the_threads_of_the_last_answers_nobody_is_waited_for() {
+        let server = started_server();
+        let listener = TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).unwrap();
+        let time_to_close_beside = |closing_threads: usize| {
+            let counted = &server.shared.closing_threads;
+            counted.store(closing_threads, Ordering::Release);
+            let _never_closes = TcpStream::connect(listener.local_addr().unwrap()).unwrap();
+            let (stream, _address) = listener.accept().unwrap();
+            let began_at = Instant::now();
+            close_after_the_last_answer(&stream, &server.shared);
+            began_at.elapsed()
+        };
+
+        let in_the_last_thread = time_to_close_beside(THREADS_OF_THE_LAST_ANSWERS - 1);
+        let past_it = time_to_close_beside(THREADS_OF_THE_LAST_ANSWERS);
+
+        assert!(in_the_last_thread >= TIME_WITHOUT_AN_ANSWER);
+        assert!(past_it < TIME_WITHOUT_AN_ANSWER, "{past_it:?}");
+        server.stop();
+    }
+
+    /// A wrong password where none is asked for: he is answered, and is the first to leave his place, as the owner may wait for it.
+    #[test]
+    fn breaking_a_wrong_password_where_none_is_needed_keeps_no_place() {
+        let server = started_server();
+        let listener = TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).unwrap();
+        let mut client = TcpStream::connect(listener.local_addr().unwrap()).unwrap();
+        let (stream, _address) = listener.accept().unwrap();
+        let place = server.shared.places.enter(&stream).unwrap().unwrap();
+        let mut request = post("");
+        request.target = "/none".to_owned();
+        let wrong = format!("Basic {}", encode_base64(b"user:guess"));
+        request.headers = vec![("Authorization".to_owned(), wrong)];
+
+        assert!(answer_one(&stream, &server.shared, &place, request));
+
+        let mut answer = [0_u8; 12];
+        client.read_exact(&mut answer).unwrap();
+        assert_eq!(&answer, b"HTTP/1.1 404");
+        assert!(place.is_refused());
+        drop(place);
+        server.stop();
+    }
+
+    /// Strangers as many as may be, each where it costs the most: a newcomer still finds a thread, the owner as any other, however many places there are.
+    #[test]
+    fn breaking_strangers_at_their_most_leave_their_threads_to_the_newcomers() {
+        const NO_WAIT: Duration = Duration::ZERO;
+        for place_count in [1, DEFAULT_CONNECTION_COUNT, 64] {
+            let mut settings = ServerSettings::with_port(0, RestInterface::Disabled);
+            settings.connection_count = place_count;
+            let context = Arc::new(RpcContext::for_tests());
+            let server = RpcServer::start(settings, credentials(), context).unwrap();
+            let most_threads = server.shared.most_threads();
+            let known_users = place_count;
+            let strangers = place_count + MOST_WAITING_FOR_AN_ANSWER + THREADS_OF_THE_LAST_ANSWERS;
+
+            let running: Vec<_> = (0..known_users + strangers + THREADS_OF_THE_NEWCOMERS)
+                .map_while(|_| {
+                    RunningConnection::counted_within(&server.shared, most_threads, NO_WAIT)
+                })
+                .collect();
+
+            let left_to_the_newcomers = running.len().saturating_sub(known_users + strangers);
+            assert_eq!(
+                left_to_the_newcomers, THREADS_OF_THE_NEWCOMERS,
+                "{place_count} places"
+            );
+            drop(running);
+            server.stop();
+        }
+    }
+
+    /// One place, and who was answered without a password stays connected: it is free all the same, and the next one is answered.
+    #[test]
+    fn breaking_a_stranger_who_was_answered_leaves_his_place() {
+        /// Less than a stranger is given to read his answer.
+        const SOON: Duration = Duration::from_secs(5);
+        let mut settings = ServerSettings::with_port(0, RestInterface::Disabled);
+        settings.connection_count = 1;
+        let context = Arc::new(RpcContext::for_tests());
+        let server = RpcServer::start(settings, credentials(), context).unwrap();
+        let ask = || {
+            let mut stranger = TcpStream::connect(server.local_address()).unwrap();
+            stranger.set_read_timeout(Some(SOON)).unwrap();
+            stranger.write_all(b"GET /none HTTP/1.1\r\n\r\n").unwrap();
+            let mut answer = [0_u8; 12];
+            stranger.read_exact(&mut answer).unwrap();
+            assert_eq!(&answer, b"HTTP/1.1 404");
+            stranger
+        };
+
+        let first = ask();
+        let deadline = Instant::now() + SOON;
+        let places = &server.shared.places_without_a_password;
+        while places.holder_count() > 0 && Instant::now() < deadline {
+            thread::sleep(IDLE_WORKER_STOP_CHECK);
+        }
+
+        assert_eq!(places.holder_count(), 0);
+        let second = ask();
+        drop((first, second));
+        server.stop();
+    }
+
+    /// The only place of the strangers is taken, and nobody leaves it: another stranger waits, and the owner does not.
+    #[test]
+    fn neutral_strangers_who_read_keep_no_known_user_waiting() {
+        let mut settings = ServerSettings::with_port(0, RestInterface::Disabled);
+        settings.connection_count = 1;
+        let context = Arc::new(RpcContext::for_tests());
+        let server = RpcServer::start(settings, credentials(), context).unwrap();
+        let listener = TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).unwrap();
+        let _reader = TcpStream::connect(listener.local_addr().unwrap()).unwrap();
+        let (stream, _address) = listener.accept().unwrap();
+        let strangers = &server.shared.places_without_a_password;
+        let place = strangers.enter(&stream).unwrap().unwrap();
+        let mut answer = [0_u8; 12];
+
+        let mut stranger = TcpStream::connect(server.local_address()).unwrap();
+        stranger.write_all(b"GET /none HTTP/1.1\r\n\r\n").unwrap();
+        stranger
+            .set_read_timeout(Some(TIME_WITHOUT_AN_ANSWER))
+            .unwrap();
+        let nothing_yet = stranger.read(&mut answer).unwrap_err().kind();
+        let body = r#"{"method":"uptime"}"#;
+        let call = format!("{}{body}", call_head("pass", body.len()));
+        let mut owner = TcpStream::connect(server.local_address()).unwrap();
+        owner.set_read_timeout(Some(STOP_WAIT)).unwrap();
+        owner.write_all(call.as_bytes()).unwrap();
+        owner.read_exact(&mut answer).unwrap();
+
+        let said_by_the_system = [std::io::ErrorKind::WouldBlock, std::io::ErrorKind::TimedOut];
+        assert!(said_by_the_system.contains(&nothing_yet), "{nothing_yet:?}");
+        assert_eq!(&answer, b"HTTP/1.1 200");
+        drop(place);
+        server.stop();
+    }
+
+    /// Whoever never reads is told that no place was free, and holds his thread no longer, even where clients may be silent for ever.
+    #[test]
+    fn breaking_a_refusal_that_nobody_reads_ends() {
+        let listener = TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).unwrap();
+        let _deaf = TcpStream::connect(listener.local_addr().unwrap()).unwrap();
+        let (mut stream, _address) = listener.accept().unwrap();
+        // Until nothing more goes through: every buffer on the way is then full.
+        stream.set_nonblocking(true).unwrap();
+        for piece in [vec![0_u8; READ_CHUNK_BYTES], vec![0_u8; 1]] {
+            let mut last_taken_at = Instant::now();
+            while last_taken_at.elapsed() < TIME_WITHOUT_AN_ANSWER {
+                if stream.write(&piece).is_ok() {
+                    last_taken_at = Instant::now();
+                }
+            }
+        }
+        write_within(&stream, SilenceLimit::Never).unwrap();
+        let (told, is_over) = mpsc::channel();
+
+        thread::spawn(move || {
+            tell_that_no_place_was_free(&Visitor::just_came(stream));
+            told.send(()).unwrap();
+        });
+
+        // macOS ends by taking a few bytes more, after some seconds.
+        let soon = TIME_TO_TAKE_A_REFUSAL * 3;
+        assert_eq!(is_over.recv_timeout(soon), Ok(()));
+    }
+
+    /// Every place is held by a program at work: one more is told that his call was not begun.
+    #[test]
+    fn breaking_who_waited_too_long_for_a_place_is_told_so() {
+        let mut settings = ServerSettings::with_port(0, RestInterface::Disabled);
+        settings.connection_count = 1;
+        settings.silence_limit = SilenceLimit::After(Duration::from_secs(1));
+        let context = Arc::new(RpcContext::for_tests());
+        let server = RpcServer::start(settings, credentials(), context).unwrap();
+        let listener = TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).unwrap();
+        let _program = TcpStream::connect(listener.local_addr().unwrap()).unwrap();
+        let (stream, _address) = listener.accept().unwrap();
+        let place = server.shared.places.enter(&stream).unwrap().unwrap();
+        place.keep();
+        let body = r#"{"method":"uptime"}"#;
+        let call = format!("{}{body}", call_head("pass", body.len()));
+        let mut client = TcpStream::connect(server.local_address()).unwrap();
+        client.set_read_timeout(Some(STOP_WAIT)).unwrap();
+        client.write_all(call.as_bytes()).unwrap();
+        let mut answer = [0_u8; 12];
+        client.read_exact(&mut answer).unwrap();
+
+        assert_eq!(&answer, b"HTTP/1.1 503");
+        drop(place);
         server.stop();
     }
 

@@ -9,7 +9,7 @@
 use std::collections::VecDeque;
 use std::io::{self, Read};
 use std::net::TcpStream;
-use std::sync::mpsc::{self, Receiver, Sender, TryRecvError};
+use std::sync::mpsc::{self, Receiver, SyncSender, TryRecvError, TrySendError};
 use std::thread;
 use std::time::Duration;
 
@@ -17,12 +17,14 @@ use rustix::event::{PollFd, PollFlags, Timespec, poll};
 use rustix::io::Errno;
 use zeroize::Zeroize;
 
-use super::http::{HttpParseError, HttpRequest, RequestParser};
+use super::http::{HttpParseError, HttpRequest, HttpVersion, RequestParser};
 use crate::clock::Instant;
 use crate::logging::LogCategory;
 
 /// The clients that wait here at most, where the system allows the node many open files.
 pub(super) const MOST_WAITING: usize = 256;
+/// The connections open at most for them: those who wait, as many as may be at the door, and as many just let in, before the first of them leave.
+pub(super) const MOST_OPEN_FOR_THE_ROOM: usize = MOST_WAITING + 2 * most_at_the_door(MOST_WAITING);
 /// Where it allows few, one in so many is for them: the blocks, the coins and the other nodes need theirs.
 const SHARE_OF_THE_OPEN_FILES: u64 = 4;
 /// What is read of a body before the password is asked for: more than any call by hand takes.
@@ -37,6 +39,12 @@ pub(super) fn most_waiting_within(limit: Option<u64>) -> usize {
     let share = limit.map(|files| files / SHARE_OF_THE_OPEN_FILES);
     let share = share.and_then(|files| usize::try_from(files).ok());
     share.unwrap_or(MOST_WAITING).clamp(1, MOST_WAITING)
+}
+
+/// How many may be at the door of a room for `most_waiting`, not let in yet. One more keeps his thread, and threads are counted: a flood faster than the room
+/// looks at its door would open files without an end otherwise.
+const fn most_at_the_door(most_waiting: usize) -> usize {
+    most_waiting.div_ceil(2)
 }
 
 /// What a client has asked for so far.
@@ -102,6 +110,28 @@ impl Asking {
         awaited.is_some_and(|body| body.received_bytes() > MAX_BODY_BYTES_BEFORE_A_PASSWORD)
     }
 
+    /// Whether what was heard comes with a password, right or wrong.
+    pub(super) fn gives_a_password(&self) -> bool {
+        match &self.heard {
+            Heard::Whole(request) => request.header("authorization").is_some(),
+            Heard::LongBody => {
+                let awaited = self.parser.awaited_body();
+                awaited.is_some_and(|body| body.header("authorization").is_some())
+            }
+            Heard::Unfinished | Heard::Malformed(_) => false,
+        }
+    }
+
+    /// The HTTP version of what was heard.
+    pub(super) fn version(&self) -> HttpVersion {
+        match &self.heard {
+            Heard::Whole(request) => request.version,
+            Heard::LongBody | Heard::Unfinished | Heard::Malformed(_) => {
+                self.parser.version_so_far()
+            }
+        }
+    }
+
     pub(super) fn is_unfinished(&self) -> bool {
         self.heard == Heard::Unfinished
     }
@@ -156,13 +186,13 @@ enum Entry {
 /// The way in.
 #[derive(Debug)]
 pub(super) struct WaitingRoom {
-    door: Sender<Entry>,
+    door: SyncSender<Entry>,
 }
 
 impl WaitingRoom {
     /// A room for `most_waiting` clients, where nobody stays silent for longer than `longest_silence`, and who listens to them.
     pub(super) fn open(most_waiting: usize, longest_silence: Duration) -> (WaitingRoom, Attendant) {
-        let (door, entries) = mpsc::channel();
+        let (door, entries) = mpsc::sync_channel(most_at_the_door(most_waiting));
         let attendant = Attendant {
             entries,
             unfinished: Vec::new(),
@@ -173,8 +203,18 @@ impl WaitingRoom {
         (WaitingRoom { door }, attendant)
     }
 
-    pub(super) fn let_in(&self, visitor: Visitor) {
-        // Refused, the room is closed, and the connection with it.
+    /// Lets `visitor` in, or gives him back when too many are at the door. Once the room is closed, his connection is closed with it.
+    pub(super) fn let_in_at_once(&self, visitor: Visitor) -> Result<(), Box<Visitor>> {
+        match self.door.try_send(Entry::Visitor(Box::new(visitor))) {
+            Err(TrySendError::Full(Entry::Visitor(visitor))) => Err(visitor),
+            Ok(()) | Err(TrySendError::Full(Entry::Closing) | TrySendError::Disconnected(_)) => {
+                Ok(())
+            }
+        }
+    }
+
+    #[cfg(test)]
+    fn let_in(&self, visitor: Visitor) {
         self.door.send(Entry::Visitor(Box::new(visitor))).ok();
     }
 
@@ -211,7 +251,7 @@ impl Attendant {
         }
     }
 
-    /// Lets in those who came, and waits for one when nobody is here; whether the room is still open.
+    /// Lets in those at the door, and waits for one when nobody is here; whether the room is still open.
     fn is_open_after_the_entries(&mut self) -> bool {
         if self.unfinished.is_empty() && self.finished.is_empty() {
             match self.entries.recv() {
@@ -219,13 +259,14 @@ impl Attendant {
                 Ok(Entry::Closing) | Err(_) => return false,
             }
         }
-        loop {
+        for _ in 0..most_at_the_door(self.most_waiting) {
             match self.entries.try_recv() {
                 Ok(Entry::Visitor(visitor)) => self.seat(visitor),
                 Err(TryRecvError::Empty) => return true,
                 Ok(Entry::Closing) | Err(TryRecvError::Disconnected) => return false,
             }
         }
+        true
     }
 
     fn seat(&mut self, visitor: Box<Visitor>) {
@@ -296,6 +337,8 @@ impl Attendant {
             .retain(|visitor| visitor.asking.silence() < longest_silence);
     }
 
+    /// The first is who connected first, whatever he said since: counted from his last word, whoever sends a byte now and then would outlast the silent. A
+    /// stranger served a moment ago may thus leave before one who came after him and never spoke.
     fn close_the_first_who_came_when_full(&mut self) {
         while self.unfinished.len().saturating_add(self.finished.len()) > self.most_waiting {
             let by_arrival = self.unfinished.iter().enumerate();
@@ -435,6 +478,34 @@ mod tests {
         opened.end();
     }
 
+    /// A flood comes faster than the room looks at its door: past so many, one more is given back, and let in once the room has looked.
+    #[test]
+    fn breaking_past_those_at_the_door_one_more_is_given_back() {
+        const MOST: usize = 4;
+        let (room, attendant) = WaitingRoom::open(MOST, WITHIN);
+        let door = TcpListener::bind("127.0.0.1:0").unwrap();
+        let mut clients = Vec::new();
+        let mut one_who_comes = || {
+            clients.push(TcpStream::connect(door.local_addr().unwrap()).unwrap());
+            Visitor::just_came(door.accept().unwrap().0)
+        };
+        for _ in 0..most_at_the_door(MOST) {
+            assert!(room.let_in_at_once(one_who_comes()).is_ok());
+        }
+
+        let mut given_back = room.let_in_at_once(one_who_comes()).unwrap_err();
+
+        let listening = thread::spawn(move || attendant.listen(|_visitor| Ok(())));
+        let deadline = Instant::now() + WITHIN;
+        while let Err(visitor) = room.let_in_at_once(*given_back) {
+            assert!(Instant::now() < deadline);
+            thread::sleep(LOOK_AT_THE_DOOR);
+            given_back = visitor;
+        }
+        room.close();
+        listening.join().unwrap();
+    }
+
     /// The system gives no thread for a while: whoever asked waits for one, and keeps what was said.
     #[test]
     fn neutral_who_has_asked_waits_for_a_thread() {
@@ -484,6 +555,32 @@ mod tests {
         ];
         for (limit, expected) in cases {
             assert_eq!(most_waiting_within(limit), expected, "{limit:?}");
+        }
+    }
+
+    /// A password is seen as soon as the head is read, before the rest of a long body; and a refusal is in the version of what it refuses.
+    #[test]
+    fn derived_what_was_heard_tells_its_password_and_its_version() {
+        let password = "Authorization: Basic guess\r\n";
+        let long_body = format!("Content-Length: 999999\r\n\r\n{}", " ".repeat(70_000));
+        let cases = [
+            (format!("GET /one HTTP/1.0\r\n{password}\r\n"), true, 0),
+            ("GET /one HTTP/1.1\r\n\r\n".to_owned(), false, 1),
+            (format!("POST / HTTP/1.0\r\n{password}{long_body}"), true, 0),
+            (format!("POST / HTTP/1.1\r\n{long_body}"), false, 1),
+            ("no request\r\n\r\n".to_owned(), false, 1),
+        ];
+        for (words, gives_a_password, minor_version) in cases {
+            let mut asking = Asking::nothing_yet();
+            let mut chunk = words.clone().into_bytes();
+            let read_bytes = chunk.len();
+
+            asking.take_in(&mut chunk, read_bytes);
+
+            let first_line = words.lines().next().unwrap();
+            assert!(!asking.is_unfinished(), "{first_line}");
+            assert_eq!(asking.gives_a_password(), gives_a_password, "{first_line}");
+            assert_eq!(asking.version().minor, minor_version, "{first_line}");
         }
     }
 

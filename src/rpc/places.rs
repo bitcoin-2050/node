@@ -12,6 +12,9 @@
 //! lately is at work. Between two calls he only holds a connection open: silent for longer, he leaves his place to who waits for one, before the strangers who
 //! just came. A newcomer who finds nobody to take the place of waits without an answer, as with other nodes: they close a silent client after the same time.
 //! Here he leaves then even when his operator lets clients be silent for ever: the owner could not even stop his node otherwise.
+//!
+//! Whoever asks without a password, as the programs of REST do, has his place among others of their own, as many: he keeps no known user waiting, and nobody
+//! cuts his answer before he had the time to read it.
 
 use std::collections::BTreeMap;
 use std::net::{Shutdown, TcpStream};
@@ -26,6 +29,8 @@ const TIME_TO_BE_READ: Duration = Duration::from_millis(100);
 const TIME_TO_SPEAK: Duration = Duration::from_secs(1);
 /// A known user is not silent before this long without a call: other nodes close a connection that waits for longer.
 const TIME_BETWEEN_TWO_CALLS: Duration = Duration::from_secs(30);
+/// Whoever gives no password has this long to read his answers, before he leaves his place to another: a whole block, over a slow line.
+const TIME_TO_READ_AN_ANSWER: Duration = Duration::from_secs(30);
 
 /// Who holds a place.
 #[derive(Debug)]
@@ -55,6 +60,8 @@ struct Holders {
     arrivals: u64,
     /// How many times a known user began to rest.
     rests: u64,
+    /// Those who wait for a place.
+    waiting: usize,
 }
 
 /// The places, all of them.
@@ -66,6 +73,16 @@ pub(super) struct ConnectionPlaces {
     /// Told when a place is given back, or may be taken back.
     is_free_soon: Condvar,
     count: usize,
+    strangers: Strangers,
+}
+
+/// What becomes of the strangers who have a place when a newcomer wants one.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Strangers {
+    /// The first who came leaves, once he had the time to be read.
+    LeaveInTurn,
+    /// Each has the time to read a long answer, and so many newcomers wait at most.
+    ReadTheirAnswers { most_waiting: usize },
 }
 
 /// What became of the search for a place to take back.
@@ -78,6 +95,14 @@ enum Search {
     KnownUsersUntil(Duration),
     /// A known user is being served in each.
     Nobody,
+}
+
+/// Whether a newcomer waited for long enough.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Patience {
+    /// There is a place for him.
+    Lasted,
+    IsOver,
 }
 
 /// The place of one connection, given back when it is dropped, whatever ends it.
@@ -94,6 +119,22 @@ impl ConnectionPlaces {
             taken_back: Condvar::new(),
             is_free_soon: Condvar::new(),
             count,
+            strangers: Strangers::LeaveInTurn,
+        }
+    }
+
+    /// Places where whoever is being answered has [`TIME_TO_READ_AN_ANSWER`] before another takes his, and where no more than `most_waiting` newcomers wait.
+    pub(super) fn where_answers_are_read(count: usize, most_waiting: usize) -> ConnectionPlaces {
+        ConnectionPlaces {
+            strangers: Strangers::ReadTheirAnswers { most_waiting },
+            ..ConnectionPlaces::new(count)
+        }
+    }
+
+    fn has_too_many_waiting(&self, holders: &Holders) -> bool {
+        match self.strangers {
+            Strangers::LeaveInTurn => false,
+            Strangers::ReadTheirAnswers { most_waiting } => holders.waiting >= most_waiting,
         }
     }
 
@@ -122,11 +163,43 @@ impl ConnectionPlaces {
         stream: &TcpStream,
         patience: Option<Duration>,
     ) -> std::io::Result<Option<ConnectionPlace<'_>>> {
-        let stream = stream.try_clone()?;
-        let called_at = Instant::now();
         let mut holders = self.lock();
+        if holders.by_arrival.len() >= self.count && self.has_too_many_waiting(&holders) {
+            return Ok(None);
+        }
+        holders.waiting = holders.waiting.saturating_add(1);
+        let (mut holders, outcome) = self.until_a_place_is_free(holders, patience);
+        holders.waiting = holders.waiting.saturating_sub(1);
+        if outcome == Patience::IsOver {
+            return Ok(None);
+        }
+        // Not before: whoever waits costs one open file, and not two. Without a second handle, the place goes to the next one who waits.
+        let second_handle = stream.try_clone().inspect_err(|_refusal| {
+            self.is_free_soon.notify_one();
+        })?;
+        let came_at = Instant::now();
+        let stranger = Holder {
+            stream: second_handle,
+            standing: Standing::Stranger { came_at },
+        };
+        holders.arrivals = holders.arrivals.wrapping_add(1);
+        let arrival = holders.arrivals;
+        holders.by_arrival.insert(arrival, stranger);
+        Ok(Some(ConnectionPlace {
+            places: self,
+            arrival,
+        }))
+    }
+
+    /// The holders, once there are fewer of them than places, or once `patience` is over while each is a known user.
+    fn until_a_place_is_free<'places>(
+        &self,
+        mut holders: MutexGuard<'places, Holders>,
+        patience: Option<Duration>,
+    ) -> (MutexGuard<'places, Holders>, Patience) {
+        let called_at = Instant::now();
         while holders.by_arrival.len() >= self.count {
-            let wait = match holders.close_the_least_needed(Instant::now()) {
+            let wait = match holders.close_the_least_needed(Instant::now(), self.strangers) {
                 Search::TakenBack => {
                     self.taken_back.notify_all();
                     continue;
@@ -135,7 +208,7 @@ impl ConnectionPlaces {
                 search @ (Search::KnownUsersUntil(_) | Search::Nobody) => {
                     let left = patience.map(|most| most.saturating_sub(called_at.elapsed()));
                     if left == Some(Duration::ZERO) {
-                        return Ok(None);
+                        return (holders, Patience::IsOver);
                     }
                     match search {
                         Search::KnownUsersUntil(silent_in) => {
@@ -147,18 +220,7 @@ impl ConnectionPlaces {
             };
             holders = self.until_one_is_free_soon(holders, wait);
         }
-        let came_at = Instant::now();
-        let stranger = Holder {
-            stream,
-            standing: Standing::Stranger { came_at },
-        };
-        holders.arrivals = holders.arrivals.wrapping_add(1);
-        let arrival = holders.arrivals;
-        holders.by_arrival.insert(arrival, stranger);
-        Ok(Some(ConnectionPlace {
-            places: self,
-            arrival,
-        }))
+        (holders, Patience::Lasted)
     }
 
     /// The holders, once a place is given back or may be taken back, or once `wait` has passed, when there is an end to it.
@@ -178,8 +240,8 @@ impl ConnectionPlaces {
 
 impl Holders {
     /// Closes the connection of who needs it the least.
-    fn close_the_least_needed(&mut self, now: Instant) -> Search {
-        let arrival = match self.least_needed(now) {
+    fn close_the_least_needed(&mut self, now: Instant, strangers: Strangers) -> Search {
+        let arrival = match self.least_needed_among(now, strangers) {
             Ok(arrival) => arrival,
             Err(search) => return search,
         };
@@ -191,8 +253,9 @@ impl Holders {
     }
 
     /// The oldest of those who were refused; then the oldest stranger, once he had the time to speak; then the known user who has rested for the longest, once
-    /// he is silent; then the oldest stranger, once he had the time to be read. Else, why there is none.
-    fn least_needed(&self, now: Instant) -> Result<u64, Search> {
+    /// he is silent; then the oldest stranger, once he had the time to be read. Else, why there is none. Where strangers read their answers, the oldest of
+    /// them leaves after that time alone.
+    fn least_needed_among(&self, now: Instant, strangers: Strangers) -> Result<u64, Search> {
         let refused = self.oldest(|standing| (standing == Standing::Refused).then_some(()));
         if let Some((arrival, ())) = refused {
             return Ok(arrival);
@@ -203,6 +266,16 @@ impl Holders {
             };
             Some(now.saturating_duration_since(came_at))
         });
+        if let Strangers::ReadTheirAnswers { .. } = strangers
+            && let Some((arrival, here_for)) = stranger
+        {
+            let left = TIME_TO_READ_AN_ANSWER.saturating_sub(here_for);
+            return if left.is_zero() {
+                Ok(arrival)
+            } else {
+                Err(Search::NotBefore(left))
+            };
+        }
         let at_rest = self.longest_at_rest();
         match (stranger, at_rest) {
             (Some((arrival, here_for)), _) if here_for >= TIME_TO_SPEAK => Ok(arrival),
@@ -298,13 +371,23 @@ impl ConnectionPlace<'_> {
         self.places.lock().by_arrival.contains_key(&self.arrival)
     }
 
-    /// Its holder was refused: waits for `pause`, or until the place is taken back, which it is before any other.
-    pub(super) fn pause(&self, pause: Duration) {
+    /// Its holder gave a wrong password: his place is taken back before any other, whatever he asked and for as long as he is answered.
+    pub(super) fn refuse(&self) {
+        drop(self.refused());
+    }
+
+    fn refused(&self) -> MutexGuard<'_, Holders> {
         let mut holders = self.places.lock();
         if let Some(holder) = holders.by_arrival.get_mut(&self.arrival) {
             holder.standing = Standing::Refused;
             self.places.is_free_soon.notify_one();
         }
+        holders
+    }
+
+    /// Its holder was refused: waits for `pause`, or until the place is taken back, which it is before any other.
+    pub(super) fn pause(&self, pause: Duration) {
+        let holders = self.refused();
         let is_held = |now: &mut Holders| now.by_arrival.contains_key(&self.arrival);
         drop(
             self.places
@@ -318,6 +401,29 @@ impl Drop for ConnectionPlace<'_> {
     fn drop(&mut self) {
         self.places.lock().by_arrival.remove(&self.arrival);
         self.places.is_free_soon.notify_one();
+    }
+}
+
+#[cfg(test)]
+impl ConnectionPlaces {
+    pub(super) fn holder_count(&self) -> usize {
+        self.lock().by_arrival.len()
+    }
+}
+
+#[cfg(test)]
+impl ConnectionPlace<'_> {
+    pub(super) fn is_refused(&self) -> bool {
+        let holders = self.places.lock();
+        let holder = holders.by_arrival.get(&self.arrival);
+        holder.is_some_and(|holder| holder.standing == Standing::Refused)
+    }
+}
+
+#[cfg(test)]
+impl Holders {
+    fn least_needed(&self, now: Instant) -> Result<u64, Search> {
+        self.least_needed_among(now, Strangers::LeaveInTurn)
     }
 }
 
@@ -412,6 +518,49 @@ mod tests {
         assert_eq!(least_needed(silent, a_moment), Ok(known.arrival));
         assert_eq!(least_needed(silent, TIME_TO_BE_READ), Ok(known.arrival));
         assert_eq!(least_needed(silent, TIME_TO_SPEAK), Ok(stranger.arrival));
+    }
+
+    /// Whoever reads a long answer without a password is not cut for the next one, who waits.
+    #[test]
+    fn neutral_whoever_reads_his_answer_keeps_his_place_while_few_wait() {
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let places = ConnectionPlaces::where_answers_are_read(1, 1);
+        let connections: Vec<_> = (0..2).map(|_| connected(&listener)).collect();
+        let first = places.enter(&connections[0].1).unwrap().unwrap();
+
+        thread::scope(|scope| {
+            let waiting = scope.spawn(|| {
+                places
+                    .enter_in_turn(&connections[1].1, None)
+                    .unwrap()
+                    .is_some()
+            });
+            thread::sleep(TIME_TO_BE_READ * 3);
+            assert!(!waiting.is_finished() && first.is_held());
+            drop(first);
+            assert!(waiting.join().unwrap());
+        });
+        assert_eq!(places.lock().waiting, 0);
+    }
+
+    /// Past the most who wait, one more is refused at once; and whoever reads without an end leaves after his time.
+    #[test]
+    fn breaking_one_more_than_may_wait_is_refused_and_an_endless_reader_leaves() {
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let places = ConnectionPlaces::where_answers_are_read(1, 0);
+        let connections: Vec<_> = (0..2).map(|_| connected(&listener)).collect();
+        let first = places.enter(&connections[0].1).unwrap().unwrap();
+
+        assert!(
+            places
+                .enter_in_turn(&connections[1].1, None)
+                .unwrap()
+                .is_none()
+        );
+
+        let now = Instant::now() + TIME_TO_READ_AN_ANSWER;
+        let least = places.lock().least_needed_among(now, places.strangers);
+        assert_eq!(least, Ok(first.arrival));
     }
 
     /// Many more programs than places, each with one short call: they do not wait for the time that the others are sure of.
