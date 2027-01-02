@@ -1113,12 +1113,12 @@ mod tests {
         let (closer, reader, changer) = (shared.clone(), shared.clone(), shared.clone());
 
         let making = shared.read_for_a_template();
-        let waits_to_close = is_kept_waiting(move || drop(closer.close()));
+        let is_closed_beside = is_let_through(move || drop(closer.close()));
         let waits_to_change = is_kept_waiting(move || drop(changer.write()));
         let waits_to_read = is_kept_waiting(move || drop(reader.read()));
         drop(making);
 
-        assert!(!waits_to_close);
+        assert!(is_closed_beside);
         assert!(waits_to_change);
         // Behind the change that waits: nobody goes in before it.
         assert!(waits_to_read);
@@ -1162,6 +1162,19 @@ mod tests {
                 assert!(is_through_before_the_next_reading(wait));
             }
         }
+    }
+
+    /// A template that starts while the loop waits to close the mempool goes after it, as a command does.
+    #[test]
+    fn breaking_a_template_does_not_pass_the_loop_that_waits() {
+        let shared = shared_mempool();
+        let borrower = shared.clone();
+
+        let closed_entry = shared.room.close_the_entry();
+        let waits_to_borrow = is_kept_waiting(move || drop(borrower.lend()));
+        drop(closed_entry);
+
+        assert!(waits_to_borrow);
     }
 
     /// Whether the loop, that `wait`s for the end of a reading, is through before another that starts at once.

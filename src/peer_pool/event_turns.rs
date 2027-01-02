@@ -177,6 +177,7 @@ mod tests {
     use std::sync::mpsc;
 
     use super::*;
+    use crate::handshake::PeerHandshake;
     use crate::peer::PeerError;
 
     const BUSY: PeerId = PeerId(1);
@@ -219,6 +220,26 @@ mod tests {
         }
         assert_eq!(turns.len(), 0);
         names
+    }
+
+    /// A peer that calls the node is noted as one that the node called, once, and nothing is kept of it after its turn.
+    #[test]
+    fn derived_a_peer_noted_early_leaves_nothing_behind_once_its_turn_has_come() {
+        let (sender, receiver) = mpsc::channel();
+        let handshake = PeerHandshake::for_tests(([127, 0, 0, 2], 18_444).into());
+        let introduction = PeerEvent::InboundConnected {
+            peer: OTHER,
+            handshake,
+        };
+        sender.send(introduction).unwrap();
+        let mut turns = EventTurns::default();
+        turns.take_in(&receiver);
+
+        assert_eq!(turns.introductions_to_note().len(), 1);
+        assert_eq!(turns.introductions_to_note().len(), 0);
+        assert!(turns.next().is_some());
+        assert!(turns.was_noted_early(OTHER));
+        assert!(!turns.was_noted_early(OTHER));
     }
 
     #[test]

@@ -33,6 +33,7 @@ use crate::peer_pool::{PeerEvent, PeerId, PeerPool, PeerStanding};
 use crate::services::peer_facts::InFlightHeights;
 use crate::services::requests::LocalRequest;
 use crate::services::sync_publication::answer_during_initial_sync;
+use crate::sync::CONNECT_TIMEOUT;
 
 /// How long the header sync waits for an event before it looks again for a connected peer.
 const PEER_WAIT: Duration = Duration::from_millis(100);
@@ -40,6 +41,9 @@ const PEER_WAIT: Duration = Duration::from_millis(100);
 /// The peers that race for a request beside the sync peers: three answers at most to a raced
 /// request of 162 KB.
 const RACE_EXTRA_PEERS: usize = 2;
+/// How long the node keeps to peers that all lag behind, while it calls another one: as long as a connection may take. One that
+/// answers the call and then says nothing does not hold the sync any longer.
+const NEWCOMER_PATIENCE: Duration = CONNECT_TIMEOUT;
 /// The answers between two lines on the time they take.
 const ANSWERS_PER_LINE: u64 = 25;
 /// A request unanswered this long is raced with the peers connected meanwhile.
@@ -1073,7 +1077,8 @@ impl<'pool> PoolPeerHeaders<'pool> {
             return Ok(None);
         };
         self.start_sharing_from(first_hash);
-        let deadline = Instant::now() + self.message_timeout;
+        let asked_at = Instant::now();
+        let deadline = asked_at + self.message_timeout;
         loop {
             // The peers that leave are replaced at once, and those that come are asked too.
             self.pool.fill_connections();
@@ -1086,7 +1091,9 @@ impl<'pool> PoolPeerHeaders<'pool> {
             let has_a_peer = connected.is_empty() || shared.has_a_peer(&connected);
             // Those connected lag behind the chain of the network: left alone with one of them, the node would leave it for that, and
             // wait for the others all the same.
-            let is_another_to_come = shared.has_a_giver() && self.pool.is_calling_a_peer();
+            let is_patient = now.saturating_duration_since(asked_at) < NEWCOMER_PATIENCE;
+            let is_another_to_come =
+                is_patient && shared.has_a_giver() && self.pool.is_calling_a_peer();
             if !is_awaited || !(has_a_peer || is_another_to_come) {
                 self.end_sharing(Some(position.height));
                 return Ok(None);

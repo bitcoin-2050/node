@@ -10,6 +10,7 @@ use bitcoin2050::chain_work::{ChainWork, LowWorkGuard};
 use bitcoin2050::header_sync::HeaderSyncError;
 use bitcoin2050::misbehaviour::DropCause;
 use bitcoin2050::peer::PeerError;
+use bitcoin2050::peer_endpoint::PeerEndpoint;
 use bitcoin2050::peer_pool::Discouragement;
 use bitcoin2050::sync::{SyncError, SyncOptions, SyncTarget, SyncedChain, sync_from_peer};
 use bitcoin2050_p2p::constants::MAX_HEADERS_PER_MESSAGE;
@@ -638,6 +639,13 @@ fn sync_known_messages(
     chain: &RegtestChain,
     behaviours: &[PeerBehaviour],
 ) -> (SyncedChain, Vec<PeerRecord>) {
+    let options = known_messages_options(chain);
+    let (synced, records) = sync_from_peers(chain, first_peer_chain, behaviours, &options);
+    (synced.unwrap(), records)
+}
+
+/// The options of a sync that knows where each message of `chain` ends.
+fn known_messages_options(chain: &RegtestChain) -> SyncOptions {
     let mut message_ends = Vec::new();
     for height in (2_000..=SHARED_HEADERS_BLOCKS).step_by(2_000) {
         message_ends.push(chain.tip_at(height).block_hash);
@@ -649,8 +657,7 @@ fn sync_known_messages(
         budget_headers: 10_000,
         known_message_ends: Box::leak(message_ends.into_boxed_slice()),
     });
-    let (synced, records) = sync_from_peers(chain, first_peer_chain, behaviours, &options);
-    (synced.unwrap(), records)
+    options
 }
 
 fn chain_of_known_messages() -> RegtestChain {
@@ -707,6 +714,27 @@ fn breaking_a_peer_that_lags_alone_is_kept_while_another_one_is_on_its_way() {
 
     assert_eq!(synced.tip, chain.tip());
     assert_eq!(synced.dropped_peers, Vec::new());
+}
+
+/// Both places are taken, by a peer that lags and by one that answers the call, then never says who it is: the one that lags is left
+/// for the next in line, which has the whole chain. The silent one is still there at the end: nobody waited for it.
+#[test]
+fn breaking_a_peer_that_never_says_who_it_is_does_not_hold_the_sync() {
+    let chain = chain_of_known_messages();
+    let sync_is_over = Moment::to_come();
+    let (lagging, _) = serve(&chain.first_blocks(3_000), PeerBehaviour::Honest);
+    let (silent, _) = serve(&chain, PeerBehaviour::ConnectsOnce(sync_is_over));
+    let (whole, _) = serve(&chain, PeerBehaviour::Honest);
+    let mut options = known_messages_options(&chain);
+    options.outbound_peers = NonZeroUsize::new(2).unwrap();
+    let request = regtest_request_from_peers(vec![lagging, silent, whole], chain.tip());
+
+    let synced = sync_from_peer(&request, None, &ScriptVerifier::new(), options).unwrap();
+    sync_is_over.tell();
+
+    assert_eq!(synced.tip, chain.tip());
+    let dropped = synced.dropped_peers.iter().map(|peer| peer.address);
+    assert_eq!(dropped.collect::<Vec<_>>(), [PeerEndpoint::from(lagging)]);
 }
 
 /// The first peer lags behind, and is the fastest as far as the node knows: it gave at once the one message it has, and the

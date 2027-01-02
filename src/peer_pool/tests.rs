@@ -1846,6 +1846,27 @@ fn inverse_a_peer_noted_before_its_turn_is_handed_over_once_in_its_turn() {
     );
 }
 
+/// Three peers an hour ahead say nothing yet of the clock of the node, which waits for five: each counts once, though it was noted
+/// before its turn and handed over in it.
+#[test]
+fn neutral_the_clock_of_a_peer_noted_before_its_turn_counts_once() {
+    const AHEAD_SECONDS: i64 = 3_600;
+    let mut pool = automatic_pool(ChainName::Regtest);
+    for number in 1..=3 {
+        let address = public_node(number);
+        let peer = pool.register_silent_peer(address, ConnectionKind::OutboundFullRelay);
+        let mut handshake = PeerHandshake::for_tests(address);
+        handshake.their_version.timestamp_seconds += AHEAD_SECONDS;
+        pool.end_handshake_of(peer, handshake);
+    }
+
+    pool.note_who_just_connected();
+    while pool.next_event(Instant::now() + EVENT_LOOK).is_some() {}
+
+    assert_eq!(pool.all_connected_peers().len(), 3);
+    assert_eq!(pool.peer_clocks.median_seconds(), 0);
+}
+
 /// An operator who saw the node answer a new peer asks for the peers: his request comes before the event of the peer, and the peer
 /// is there all the same.
 #[test]
