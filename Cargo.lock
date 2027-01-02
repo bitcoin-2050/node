@@ -124,7 +124,7 @@ dependencies = [
 
 [[package]]
 name = "bitcoin2050"
-version = "1.0.0"
+version = "1.0.1"
 dependencies = [
  "aes",
  "bitcoin",
@@ -223,9 +223,9 @@ dependencies = [
 
 [[package]]
 name = "bitcoin2050-ipc"
-version = "1.0.0"
+version = "1.0.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "bc67f51a7fbedfb32d4ea52e4d9315b55c034441a42372664617684538c1d9cb"
+checksum = "2a68ca099cb5bde504a49b9af7a8fbdab14f9e65bc7ffcc301b94586650ea8bf"
 
 [[package]]
 name = "bitcoin2050-mempool-cluster"

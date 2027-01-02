@@ -2,6 +2,34 @@
 
 Versions follow [semantic versioning](https://semver.org).
 
+## 1.0.1
+
+Corrections alone. It goes on with the settings, the data and the wallets of 1.0.0, and 1.0.0 can take the data and the wallets back.
+
+### Settings
+
+- A `bitcoin.conf` in UTF-8 that begins with a mark, as some editors of Windows write it, no longer loses its first setting. The node started without it, even where it was `proxy`.
+- A comment in another encoding than UTF-8 no longer keeps the node from starting. The value of a setting in another encoding is refused, and the node says on which line.
+- A file in UTF-16 is refused with a message that says what to do.
+
+### Peers and payments
+
+- A payment given to the node just after a peer connected is told to this peer too. It waited ten minutes or more before.
+- `getpeerinfo` no longer shows the version 0 for a peer that has just connected.
+- While the node gets the headers of the chain, it no longer leaves a peer that is late when another one can give the rest.
+- Commands that read the mempool one after the other, without a break, no longer hold back the blocks and the payments that come in, for seconds sometimes.
+
+### RPC and REST
+
+- While strangers open connections by the hundred and never close them, your own calls are answered sooner, and are no longer cut.
+- A program that opens its connection, then takes its time to ask, gets its answer. From sixteen open connections on, it was closed after a tenth of a second.
+- Programs that give no password, as those of REST, have sixteen places of their own, or as many as `-rpcmaxconnections` says, and thirty seconds to read a long answer when others wait.
+- A call that finds no place for thirty seconds gets the status 503, and was not begun. Its connection was closed without a word before.
+- With `-ipcbind`, a program that leaves its socket leaves no waiting call behind it. One could still begin in the instant that followed.
+- `getrawaddrman` says who told the node of each address: `source`, `source_network`, and `source_mapped_as` with `-asmap`. The node keeps it in a new file, `address-sources.tsv`.
+- `createrawtransaction` refuses `data` given twice as such, also when the second one is not hexadecimal.
+- `joinpsbts` keeps the highest version of the transactions that it joins, also from 2147483648 on.
+
 ## 1.0.0
 
 First version. A Bitcoin node: it checks the blocks itself, follows the network, keeps your wallets and serves miners, with the commands and the options that wallets, explorers and mining software already know.

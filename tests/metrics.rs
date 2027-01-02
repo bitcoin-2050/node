@@ -91,8 +91,9 @@ fn passing_the_measures_follow_the_node() {
     assert_eq!(measures["mempool_transactions"], 0.0);
     assert_eq!(measures["received_bytes_total"], 0.0);
     assert!(measures["memory_held_bytes{owner=\"block_index\"}"] >= 0.0);
-    let build = "build_info{version=\"1.0.0\",chain=\"regtest\"}";
-    assert_eq!(measures[build], 1.0);
+    let version = env!("CARGO_PKG_VERSION");
+    let build = format!("build_info{{version=\"{version}\",chain=\"regtest\"}}");
+    assert_eq!(measures[&build], 1.0);
 }
 
 #[test]

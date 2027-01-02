@@ -68,7 +68,7 @@ docker run --detach --name my-node --stop-timeout 600 --publish 8333:8333 \
 
 **Want a program that works with it?** The [cookbook](https://bitcoin2050.org/cookbook/bitcoin/) has them ready, to run as they are and to take in your project: [recipes](#recipes).
 
-**Version 1.0.0 is its first release.** How fast it is, beside others, and how that was measured, is on [bitcoin2050.org/speed](https://bitcoin2050.org/speed/).
+**Version 1.0.1 corrects the first release**, and runs on the same data: [CHANGELOG.md](CHANGELOG.md) says what changes. How fast it is, beside others, and how that was measured, is on [bitcoin2050.org/speed](https://bitcoin2050.org/speed/).
 
 ## Run it
 

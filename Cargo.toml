@@ -1,6 +1,6 @@
 [package]
 name = "bitcoin2050"
-version = "1.0.0"
+version = "1.0.1"
 description = "A faster, lighter Bitcoin node."
 authors = ["Mounir R'Quiba"]
 edition = "2024"
