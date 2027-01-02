@@ -33,8 +33,29 @@ const ADDRESSES: [&str; 5] = [
     "2a01:4f8::1",
 ];
 
+/// The keys that the node may draw before all the addresses have a place: all of them leave one out once in some sixteen million runs.
+const MOST_DRAWS: usize = 4;
+
 /// A node that knows the addresses above, started again with `options`, the map being in the folder of its network.
+///
+/// With the map, the first two are of one network, so of one bucket of 64 places, and the key that gives the places is drawn at each start: once in 64 they
+/// draw the same one, and the second is not kept. The node is then made again.
 fn node_with(name: &str, options: &[&str]) -> Daemon {
+    for _ in 0..MOST_DRAWS {
+        let mut node = node_told_of_the_addresses(name, options);
+        if addresses_known(&mut node) == ADDRESSES.len() {
+            return node;
+        }
+    }
+    panic!("the addresses do not all have a place after {MOST_DRAWS} draws");
+}
+
+fn addresses_known(node: &mut Daemon) -> usize {
+    let tables = node.expect("getrawaddrman", &json!([]));
+    tables["new"].as_object().unwrap().len()
+}
+
+fn node_told_of_the_addresses(name: &str, options: &[&str]) -> Daemon {
     let mut node = Daemon::start_with(name, &["-connect=0"]);
     for address in ADDRESSES {
         let added = node.expect("addpeeraddress", &json!([address, 8_333]));
