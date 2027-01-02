@@ -233,12 +233,24 @@ impl SharedMempool {
     /// Reads the mempool. A lock poisoned by a writer that panicked still holds a whole mempool:
     /// every change is made before the indexes are touched.
     pub fn read(&self) -> MempoolReading<'_> {
-        let gate = self.gate.read().unwrap_or_else(PoisonError::into_inner);
+        let gate = self.enter();
         MempoolReading {
             held: self.inner.read().unwrap_or_else(PoisonError::into_inner),
             _gate: gate,
             _in_room: ReadingInRoom(&self.room),
         }
+    }
+
+    /// Through the gate, after the loop if it waits at it.
+    fn enter(&self) -> RwLockReadGuard<'_, ()> {
+        self.room.wait_at_the_entry();
+        self.gate.read().unwrap_or_else(PoisonError::into_inner)
+    }
+
+    /// Closes the gate once those who went through it are gone; nobody passes the loop meanwhile.
+    fn close_the_gate(&self) -> RwLockWriteGuard<'_, ()> {
+        let _closed_entry = self.room.close_the_entry();
+        self.gate.write().unwrap_or_else(PoisonError::into_inner)
     }
 
     /// Reads the mempool from the node's loop, which alone changes it: it has nobody to wait for, and nobody to wake.
@@ -262,7 +274,7 @@ impl SharedMempool {
         // Before the gate, which would keep the loop out.
         self.room.let_the_loop_through();
         let in_room = self.room.start_a_template();
-        let gate = self.gate.read().unwrap_or_else(PoisonError::into_inner);
+        let gate = self.enter();
         LentMempool {
             gate: Some(gate),
             held: TemplateReading {
@@ -278,7 +290,7 @@ impl SharedMempool {
         // The loop may now wait for a template, which must not wait for the loop.
         self.room.withdraw();
         let asked_at = Instant::now();
-        let gate = self.gate.write().unwrap_or_else(PoisonError::into_inner);
+        let gate = self.close_the_gate();
         log_wait("its readers to leave", asked_at.elapsed());
         ClosedMempool { gate, shared: self }
     }
@@ -320,7 +332,7 @@ impl SharedMempool {
     /// Room stays asked for meanwhile: no template starts.
     fn write_after_the_readers(&self) -> MempoolChange<'_> {
         let asked_at = Instant::now();
-        let gate = self.gate.write().unwrap_or_else(PoisonError::into_inner);
+        let gate = self.close_the_gate();
         let held = self.inner.write().unwrap_or_else(PoisonError::into_inner);
         log_wait("everybody to give it back", asked_at.elapsed());
         MempoolChange {
@@ -1044,6 +1056,8 @@ mod tests {
     const ANSWER_WAIT: Duration = Duration::from_secs(30);
     /// What a caller waits when nobody answers.
     const SHORT_WAIT: Duration = Duration::from_millis(50);
+    /// How many times a reading ends while the loop waits for it: once in a while the loop would be the first by luck.
+    const READINGS_ENDED_BESIDE_THE_LOOP: usize = 5;
 
     fn shared_mempool() -> SharedMempool {
         SharedMempool::new(Mempool::new(MempoolOptions::default()))
@@ -1119,6 +1133,54 @@ mod tests {
             wait_text("somebody", Duration::from_micros(12_340)).unwrap(),
             "The mempool was waited for 12.3ms: for somebody"
         );
+    }
+
+    /// Nobody waits for the mempool: the commands read it side by side, one that comes while another reads included.
+    #[test]
+    fn passing_commands_read_side_by_side_while_the_loop_does_not_wait() {
+        let shared = shared_mempool();
+        let reader = shared.clone();
+
+        let first = shared.read();
+        let is_reading_beside = is_let_through(move || drop(reader.read()));
+        drop(first);
+
+        assert!(is_reading_beside);
+    }
+
+    /// A command that starts another reading as soon as one is over, while the loop waits: the mempool is free for an instant between
+    /// the two, and the loop, which has to wake up first, must be the one that takes it.
+    #[test]
+    fn breaking_a_reading_that_follows_another_at_once_does_not_pass_the_loop() {
+        let wait_for_a_change = |shared: &SharedMempool| drop(shared.write());
+        let wait_to_close = |shared: &SharedMempool| drop(shared.close());
+        for wait in [
+            wait_for_a_change as fn(&SharedMempool),
+            wait_to_close as fn(&SharedMempool),
+        ] {
+            for _ in 0..READINGS_ENDED_BESIDE_THE_LOOP {
+                assert!(is_through_before_the_next_reading(wait));
+            }
+        }
+    }
+
+    /// Whether the loop, that `wait`s for the end of a reading, is through before another that starts at once.
+    fn is_through_before_the_next_reading(wait: fn(&SharedMempool)) -> bool {
+        let shared = shared_mempool();
+        let first = shared.read();
+        thread::scope(|scope| {
+            scope.spawn(|| wait(&shared));
+            while !shared.room.is_entry_closed() {
+                thread::yield_now();
+            }
+            // The loop sleeps by now, as it does for most of a reading.
+            thread::sleep(SHORT_WAIT);
+            drop(first);
+            let second = shared.read();
+            let is_through = !shared.room.is_entry_closed();
+            drop(second);
+            is_through
+        })
     }
 
     /// The loop is told at once that it may not change the mempool, whether a block was told since or not.

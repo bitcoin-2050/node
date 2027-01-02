@@ -3,6 +3,10 @@
 //! The loop also takes the blocks, so it never waits for a template, which takes long to make on a full mempool: what it
 //! has to change is put off, and goes through as soon as the template is made. Templates made without a break would put it
 //! off for ever: past [`ROOM_ASKED_AFTER`], the next one lets the loop through before it starts.
+//!
+//! When the loop does wait, for the commands, the lock alone would not let it through: it is free for an instant at the end of a
+//! reading, and a command that starts another at once takes it before the loop is awake, for as long as commands follow one
+//! another. So nobody starts to read while the loop waits.
 
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering, fence};
 use std::sync::{Condvar, Mutex, MutexGuard, OnceLock, PoisonError};
@@ -26,6 +30,9 @@ pub(super) struct Room {
     /// Whether the next template lets the loop through first.
     is_asked: Mutex<bool>,
     is_given: Condvar,
+    /// Whether the loop waits for those who read to be done: nobody else starts meanwhile.
+    is_entry_closed: Mutex<bool>,
+    entry_opened: Condvar,
     /// The way to the loop, once it is known.
     loop_waker: OnceLock<LocalRequests>,
 }
@@ -58,6 +65,35 @@ impl Room {
         self.is_asked.lock().unwrap_or_else(PoisonError::into_inner)
     }
 
+    /// Nobody starts to read from now on, until what is returned is dropped: the loop waits for those who read already, and for
+    /// no other.
+    pub(super) fn close_the_entry(&self) -> ClosedEntry<'_> {
+        *self.lock_is_entry_closed() = true;
+        ClosedEntry(self)
+    }
+
+    /// Before reading: waits for as long as the loop waits for its turn. Whoever reads already must not come here again, or the
+    /// two would wait for each other.
+    pub(super) fn wait_at_the_entry(&self) {
+        let is_closed = self.lock_is_entry_closed();
+        let opened = self
+            .entry_opened
+            .wait_while(is_closed, |is_closed| *is_closed);
+        drop(opened);
+    }
+
+    /// Whether the loop waits for its turn.
+    #[cfg(test)]
+    pub(super) fn is_entry_closed(&self) -> bool {
+        *self.lock_is_entry_closed()
+    }
+
+    fn lock_is_entry_closed(&self) -> MutexGuard<'_, bool> {
+        self.is_entry_closed
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+    }
+
     pub(super) fn is_a_template_being_made(&self) -> bool {
         self.templates_being_made.load(Ordering::Acquire) > 0
     }
@@ -75,6 +111,17 @@ impl Room {
     pub(super) fn start_a_template(&self) -> TemplateInRoom<'_> {
         self.templates_being_made.fetch_add(1, Ordering::AcqRel);
         TemplateInRoom(self)
+    }
+}
+
+/// The entry closed to those who would start to read, until this is dropped.
+#[derive(Debug)]
+pub(super) struct ClosedEntry<'mempool>(&'mempool Room);
+
+impl Drop for ClosedEntry<'_> {
+    fn drop(&mut self) {
+        *self.0.lock_is_entry_closed() = false;
+        self.0.entry_opened.notify_all();
     }
 }
 
@@ -116,16 +163,47 @@ mod tests {
 
     /// What a thread waits when nobody lets it through.
     const SHORT_WAIT: Duration = Duration::from_millis(50);
+    /// Far more than a thread let through needs to say so.
+    const LONG_WAIT: Duration = Duration::from_mins(1);
 
-    /// A thread that starts a template, and tells when it could.
-    fn template_beside(room: &Arc<Room>) -> mpsc::Receiver<()> {
+    /// A thread that goes through `wait`, and tells when it could.
+    fn waiting_beside(room: &Arc<Room>, wait: fn(&Room)) -> mpsc::Receiver<()> {
         let (started, has_started) = mpsc::channel();
         let room = Arc::clone(room);
         thread::spawn(move || {
-            room.let_the_loop_through();
+            wait(&room);
             started.send(())
         });
         has_started
+    }
+
+    /// A thread that starts a template, and tells when it could.
+    fn template_beside(room: &Arc<Room>) -> mpsc::Receiver<()> {
+        waiting_beside(room, Room::let_the_loop_through)
+    }
+
+    #[test]
+    fn breaking_whoever_would_read_waits_while_the_loop_does() {
+        let room = Arc::new(Room::default());
+        let closed = room.close_the_entry();
+        let has_started = waiting_beside(&room, Room::wait_at_the_entry);
+        assert_eq!(
+            has_started.recv_timeout(SHORT_WAIT),
+            Err(RecvTimeoutError::Timeout)
+        );
+        drop(closed);
+        assert_eq!(has_started.recv_timeout(LONG_WAIT), Ok(()));
+    }
+
+    /// The loop goes through many times: the entry is as open after the last as before the first.
+    #[test]
+    fn inverse_an_entry_opened_again_holds_nobody() {
+        let room = Room::default();
+        room.wait_at_the_entry();
+        for _ in 0..3 {
+            drop(room.close_the_entry());
+            room.wait_at_the_entry();
+        }
     }
 
     #[test]
