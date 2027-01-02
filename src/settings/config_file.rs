@@ -35,10 +35,11 @@ pub(super) fn lines_of(text: &[u8]) -> Vec<String> {
 ///
 /// # Errors
 ///
-/// [`SettingsError::ConfigLine`]: a line with a leading `-`, without `=`, a password cut by a
+/// [`SettingsError::ConfigLine`]: a file with a zero byte, as in UTF-16, a line with a leading `-`, without `=`, a password cut by a
 /// comment, or an option whose value is not UTF-8; with the reason.
 pub fn parse_config(text: impl AsRef<[u8]>) -> Result<Vec<ConfigEntry>, SettingsError> {
     let text = text.as_ref();
+    refuse_utf_16(text)?;
     let mut entries = Vec::new();
     let mut section: Option<String> = None;
     let bytes_of_lines = text.split(|byte| *byte == b'\n');
@@ -65,6 +66,22 @@ pub fn parse_config(text: impl AsRef<[u8]>) -> Result<Vec<ConfigEntry>, Settings
         entries.push(entry);
     }
     Ok(entries)
+}
+
+/// Refuses a file with a zero byte, as an editor of Windows saves one in UTF-16: no name of it would read, and the node would start without any of its settings,
+/// its proxy included.
+fn refuse_utf_16(text: &[u8]) -> Result<(), SettingsError> {
+    let Some(place) = text.iter().position(|byte| *byte == 0) else {
+        return Ok(());
+    };
+    let before = text.get(..place).unwrap_or_default();
+    let line = before.split(|byte| *byte == b'\n').count();
+    Err(SettingsError::ConfigLine {
+        line,
+        reason: format!(
+            "parse error on line {line}: the file is not text in UTF-8, in UTF-16 maybe. Save it in UTF-8"
+        ),
+    })
 }
 
 /// Whether `name`, negated or not, is an option: a value that is not UTF-8 would be another one, a wrong password or the folder of somebody else.

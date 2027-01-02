@@ -84,3 +84,26 @@ fn derived_the_same_file_in_utf_8_reads_the_same() {
 
     assert!(node.log().contains("rpcthreads=\"3\""));
 }
+
+/// Saved in UTF-16, no name of the file reads: the node would start without its proxy, and call the others in the open.
+#[test]
+fn breaking_a_file_in_utf_16_is_refused() {
+    let text = "proxy=127.0.0.1:9\nlisten=0";
+    for bytes_of in [u16::to_le_bytes, u16::to_be_bytes] {
+        let directory = fresh_directory("config-utf-16");
+        let bytes: Vec<u8> = "\u{feff}"
+            .encode_utf16()
+            .chain(text.encode_utf16())
+            .flat_map(bytes_of)
+            .collect();
+        std::fs::write(directory.join("bitcoin.conf"), bytes).unwrap();
+
+        let refusal = refusal_to_start(Network::Regtest, &directory, &[ALONE]);
+
+        assert!(
+            refusal.contains("line 1: the file is not text in UTF-8"),
+            "{refusal}"
+        );
+        std::fs::remove_dir_all(&directory).unwrap();
+    }
+}
