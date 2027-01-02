@@ -15,10 +15,10 @@ These scripts make what people download from [the releases](https://github.com/b
 You need what the node needs, and Python 3.9 or later. Start from a clean clone of the tag, beside a clone that has these scripts:
 
 ```sh
-git clone --branch v1.0.0 https://github.com/bitcoin-2050/node source
+git clone --branch v1.0.1 https://github.com/bitcoin-2050/node source
 git clone https://github.com/bitcoin-2050/node scripts
 python3 scripts/tools/release/build_archive.py source linux-x86_64 archives
-python3 scripts/tools/release/try_archive.py archives/bitcoin2050-1.0.0-linux-x86_64.tar.gz
+python3 scripts/tools/release/try_archive.py archives/bitcoin2050-1.0.1-linux-x86_64.tar.gz
 ```
 
 The last command, which needs Python 3.10 or later, opens the archive and uses it: each program says its version, then the node starts on a chain of its own, mines, pays, stops, and starts again with all that it had.
@@ -36,7 +36,7 @@ What your computer would add by itself, such as `RUSTFLAGS` or a file `~/.cargo/
 `.github/workflows/release.yml` reads the tag once, builds the five archives from its commit on the machines of GitHub, tries each one on an older system than the one that built it, writes `SHA256SUMS`, has GitHub sign where each file comes from, and puts the six files on a draft, which it then reads back.
 
 - **A new version.** Set it in `Cargo.toml` and `CHANGELOG.md`, commit, then push the tag `vX.Y.Z`.
-- **A tag that exists.** In the tab Actions, `release`, "Run workflow", and the tag. The same with the command line: `gh workflow run release.yml --repo bitcoin-2050/node --field tag=v1.0.0`.
+- **A tag that exists.** In the tab Actions, `release`, "Run workflow", and the tag. The same with the command line: `gh workflow run release.yml --repo bitcoin-2050/node --field tag=v1.0.1`.
 
 Nothing is published by itself. Read the draft on the page of the releases, try a file of it, then press "Publish release".
 

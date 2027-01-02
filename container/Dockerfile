@@ -5,9 +5,9 @@
 # another. tools/image/README.md says how the image of a version is made.
 
 # What is built without any argument. The script of a later version gives the three together.
-ARG VERSION=1.0.0
-ARG SHA256_AMD64=1a801407f5a8b5393e760e1c2dae9ffc107759f1db649527c3a2bda89c14c669
-ARG SHA256_ARM64=c83af8d96635ae37c589beb1dbfe59394912271a41dda524312885e3437280ae
+ARG VERSION=1.0.1
+ARG SHA256_AMD64=c05f3a824d43d3b84dc52117ee2f335e6fcb151e197e017f69f3c16727b62618
+ARG SHA256_ARM64=bd400a49b553ef32ac9ca707ec55124e542cbe3f06792257d6582c0119cc280d
 
 # An archive with another sum than the one above ends the build.
 FROM scratch AS release-amd64

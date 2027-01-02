@@ -12,7 +12,7 @@ resources:
 
 images:
   - name: ghcr.io/bitcoin-2050/bitcoin-node
-    newTag: 1.0.0
+    newTag: 1.0.1
 
 # The name that the cluster gives it changes with what it says: a new setting starts the node again by itself.
 configMapGenerator:

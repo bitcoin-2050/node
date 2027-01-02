@@ -6,7 +6,7 @@ name: bitcoin2050
 
 services:
   node:
-    image: ghcr.io/bitcoin-2050/bitcoin-node:1.0.0
+    image: ghcr.io/bitcoin-2050/bitcoin-node:1.0.1
     restart: unless-stopped
 
     # The options of the node, such as [-prune=5000, -dbcache=450]. `bitcoin2050d -help` lists them.
